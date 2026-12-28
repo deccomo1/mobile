@@ -78,9 +78,9 @@ struct DesktopLibraryPage: View {
     private var connected: some View {
         let totalMs = desktop.tracks.reduce(Int64(0)) { $0 + $1.durationMs }
         let allTracks = desktop.tracks
-        let remainingDownloads = allTracks.filter { !desktop.isDownloaded($0.id) && !desktop.isDownloading($0.id) }.count
         let hasDownloaded = allTracks.contains { desktop.isDownloaded($0.id) }
-        let libraryDownloading = allTracks.contains { desktop.isDownloading($0.id) }
+        let allDownloaded = !allTracks.isEmpty && allTracks.allSatisfy { desktop.isDownloaded($0.id) }
+        let libraryDownloading = desktop.isDownloadingCollection
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 12) {
@@ -96,7 +96,7 @@ struct DesktopLibraryPage: View {
                     if desktop.loading {
                         ProgressView().controlSize(.small).tint(Mono.muted)
                     }
-                    if desktop.downloadedCount > 0 {
+                    if desktop.downloadedCount > 0 && !libraryDownloading {
                         Button {
                             confirmRemoveDownloads = true
                         } label: {
@@ -157,31 +157,31 @@ struct DesktopLibraryPage: View {
                         .padding(.top, 24)
                     }
                 } else {
-                    HStack(spacing: 10) {
-                        PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
-                            player.play(desktop.tracks, shuffle: true, from: String(localized: "Local Files"))
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
+                                player.play(desktop.tracks, shuffle: true, from: String(localized: "Local Files"))
+                            }
+                            PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
+                                player.play(desktop.tracks, from: String(localized: "Local Files"))
+                            }
+                            Spacer(minLength: 0)
                         }
-                        PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
-                            player.play(desktop.tracks, from: String(localized: "Local Files"))
-                        }
-                        PillButton(
+                        DownloadCollectionButton(
                             title: libraryDownloading
-                                ? String(localized: "Downloading…")
-                                : remainingDownloads == 0
+                                ? String(localized: "Downloading \(desktop.downloadedCount) of \(allTracks.count)")
+                                : allDownloaded
                                   ? String(localized: "Downloaded")
                                   : hasDownloaded
                                     ? String(localized: "Download Rest")
                                     : String(localized: "Download All"),
-                            icon: libraryDownloading
-                                ? nil
-                                : remainingDownloads == 0
-                                  ? "checkmark.circle.fill"
-                                  : "arrow.down.circle"
+                            icon: allDownloaded ? "checkmark.circle.fill" : "arrow.down.circle",
+                            busy: libraryDownloading,
+                            done: allDownloaded
                         ) {
-                            guard !libraryDownloading, remainingDownloads > 0 else { return }
+                            guard !libraryDownloading, !allDownloaded else { return }
                             Task { await desktop.downloadLibrary(allTracks) }
                         }
-                        Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
@@ -339,16 +339,20 @@ private struct DesktopAlbumSheet: View {
     @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(\.dismiss) private var dismiss
 
-    private var pendingDownloads: [Track] {
-        tracks.filter { !desktop.isDownloaded($0.id) && !desktop.isDownloading($0.id) }
-    }
-
     private var isDownloading: Bool {
         tracks.contains { desktop.isDownloading($0.id) }
     }
 
     private var hasDownloaded: Bool {
         tracks.contains { desktop.isDownloaded($0.id) }
+    }
+
+    private var allDownloaded: Bool {
+        !tracks.isEmpty && tracks.allSatisfy { desktop.isDownloaded($0.id) }
+    }
+
+    private var downloadedCount: Int {
+        tracks.filter { desktop.isDownloaded($0.id) }.count
     }
 
     var body: some View {
@@ -373,31 +377,31 @@ private struct DesktopAlbumSheet: View {
                         Spacer(minLength: 0)
                     }
                     .padding(20)
-                    HStack(spacing: 10) {
-                        PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
-                            player.play(tracks, from: album.title)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
+                                player.play(tracks, from: album.title)
+                            }
+                            PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
+                                player.play(tracks, shuffle: true, from: album.title)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
-                            player.play(tracks, shuffle: true, from: album.title)
-                        }
-                        PillButton(
+                        DownloadCollectionButton(
                             title: isDownloading
-                                ? String(localized: "Downloading…")
-                                : pendingDownloads.isEmpty
+                                ? String(localized: "Downloading \(downloadedCount) of \(tracks.count)")
+                                : allDownloaded
                                   ? String(localized: "Downloaded")
                                   : hasDownloaded
                                     ? String(localized: "Download Rest")
                                     : String(localized: "Download"),
-                            icon: isDownloading
-                                ? nil
-                                : pendingDownloads.isEmpty
-                                  ? "checkmark.circle.fill"
-                                  : "arrow.down.circle"
+                            icon: allDownloaded ? "checkmark.circle.fill" : "arrow.down.circle",
+                            busy: isDownloading,
+                            done: allDownloaded
                         ) {
-                            guard !isDownloading, !pendingDownloads.isEmpty else { return }
+                            guard !isDownloading, !allDownloaded else { return }
                             Task { await desktop.downloadAlbum(tracks) }
                         }
-                        Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 20)
                     .padding(.bottom, 12)
@@ -426,5 +430,44 @@ private struct DesktopAlbumSheet: View {
         }
         .presentationDetents([.large])
         .sheetChrome()
+    }
+}
+
+private struct DownloadCollectionButton: View {
+    let title: String
+    let icon: String
+    let busy: Bool
+    let done: Bool
+    let action: () -> Void
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if busy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Mono.muted)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(done ? accent : Mono.text)
+                }
+                Text(title)
+                    .mono(.labelLarge)
+                    .foregroundStyle(done && !busy ? Mono.muted : Mono.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .contentShape(Capsule())
+            .glassChip(selected: false)
+        }
+        .buttonStyle(PressStyle())
+        .disabled(busy || done)
+        .accessibilityLabel(title)
     }
 }

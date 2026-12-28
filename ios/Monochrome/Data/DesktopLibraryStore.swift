@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 struct DesktopLibraryPayload: Codable, Sendable {
     struct TrackItem: Codable, Sendable {
@@ -162,6 +163,7 @@ final class DesktopLibraryStore {
     private(set) var lastAddress = ""
     private(set) var lastToken = ""
     private(set) var downloadStatus: [String: DesktopDownloadStatus] = [:]
+    private var collectionDownloads = 0
 
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var baseURL: URL?
@@ -187,6 +189,11 @@ final class DesktopLibraryStore {
 
     var downloadedCount: Int {
         downloadStatus.values.filter { $0 == .downloaded }.count
+    }
+
+    /// True while a Download All / Download Rest / album download batch is running.
+    var isDownloadingCollection: Bool {
+        collectionDownloads > 0
     }
 
     func isDownloaded(_ trackId: String) -> Bool {
@@ -370,9 +377,37 @@ final class DesktopLibraryStore {
 
     /// Downloads every track that isn't already downloaded or currently downloading.
     /// Used for both albums and the "Download All" / "Download Rest" library action.
-    func downloadCollection(_ tracks: [Track]) async {
-        for track in tracks where !isDownloaded(track.id) && !isDownloading(track.id) {
-            await download(track: track)
+    /// Runs up to three transfers at a time and keeps the screen awake until the batch ends.
+    func downloadCollection(_ tracks: [Track], limit: Int = 3) async {
+        let queue = tracks.filter { !isDownloaded($0.id) && !isDownloading($0.id) }
+        guard !queue.isEmpty else { return }
+        collectionDownloads += 1
+        if collectionDownloads == 1 {
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        defer {
+            collectionDownloads -= 1
+            if collectionDownloads == 0 {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            var iterator = queue.makeIterator()
+            var running = 0
+            let width = max(1, limit)
+            while running < width, let track = iterator.next() {
+                group.addTask { [weak self] in
+                    _ = await self?.download(track: track)
+                }
+                running += 1
+            }
+            while await group.next() != nil {
+                if let track = iterator.next() {
+                    group.addTask { [weak self] in
+                        _ = await self?.download(track: track)
+                    }
+                }
+            }
         }
     }
 
