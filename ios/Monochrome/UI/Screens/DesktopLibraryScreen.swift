@@ -77,6 +77,10 @@ struct DesktopLibraryPage: View {
 
     private var connected: some View {
         let totalMs = desktop.tracks.reduce(Int64(0)) { $0 + $1.durationMs }
+        let allTracks = desktop.tracks
+        let remainingDownloads = allTracks.filter { !desktop.isDownloaded($0.id) && !desktop.isDownloading($0.id) }.count
+        let hasDownloaded = allTracks.contains { desktop.isDownloaded($0.id) }
+        let libraryDownloading = allTracks.contains { desktop.isDownloading($0.id) }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 12) {
@@ -154,16 +158,30 @@ struct DesktopLibraryPage: View {
                     }
                 } else {
                     HStack(spacing: 10) {
-                        Text("\(desktop.tracks.count) songs")
-                            .mono(.bodyMedium)
-                            .foregroundStyle(Mono.muted)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
                             player.play(desktop.tracks, shuffle: true, from: String(localized: "Local Files"))
                         }
                         PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
                             player.play(desktop.tracks, from: String(localized: "Local Files"))
                         }
+                        PillButton(
+                            title: libraryDownloading
+                                ? String(localized: "Downloading…")
+                                : remainingDownloads == 0
+                                  ? String(localized: "Downloaded")
+                                  : hasDownloaded
+                                    ? String(localized: "Download Rest")
+                                    : String(localized: "Download All"),
+                            icon: libraryDownloading
+                                ? nil
+                                : remainingDownloads == 0
+                                  ? "checkmark.circle.fill"
+                                  : "arrow.down.circle"
+                        ) {
+                            guard !libraryDownloading, remainingDownloads > 0 else { return }
+                            Task { await desktop.downloadLibrary(allTracks) }
+                        }
+                        Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
@@ -329,6 +347,10 @@ private struct DesktopAlbumSheet: View {
         tracks.contains { desktop.isDownloading($0.id) }
     }
 
+    private var hasDownloaded: Bool {
+        tracks.contains { desktop.isDownloaded($0.id) }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -363,7 +385,9 @@ private struct DesktopAlbumSheet: View {
                                 ? String(localized: "Downloading…")
                                 : pendingDownloads.isEmpty
                                   ? String(localized: "Downloaded")
-                                  : String(localized: "Download"),
+                                  : hasDownloaded
+                                    ? String(localized: "Download Rest")
+                                    : String(localized: "Download"),
                             icon: isDownloading
                                 ? nil
                                 : pendingDownloads.isEmpty

@@ -354,6 +354,11 @@ final class DesktopLibraryStore {
             }
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: temporary, to: destination)
+            guard configured else {
+                try? FileManager.default.removeItem(at: destination)
+                downloadStatus[track.id] = nil
+                return
+            }
             DesktopStreams.shared.setLocal(trackId: track.id, url: destination, format: source.format, lossless: source.lossless)
             downloadStatus[track.id] = .downloaded
             if error == DesktopLibraryError.downloadFailed.localizedDescription { error = nil }
@@ -363,10 +368,20 @@ final class DesktopLibraryStore {
         }
     }
 
-    func downloadAlbum(_ tracks: [Track]) async {
+    /// Downloads every track that isn't already downloaded or currently downloading.
+    /// Used for both albums and the "Download All" / "Download Rest" library action.
+    func downloadCollection(_ tracks: [Track]) async {
         for track in tracks where !isDownloaded(track.id) && !isDownloading(track.id) {
             await download(track: track)
         }
+    }
+
+    func downloadAlbum(_ tracks: [Track]) async {
+        await downloadCollection(tracks)
+    }
+
+    func downloadLibrary(_ tracks: [Track]) async {
+        await downloadCollection(tracks)
     }
 
     func removeDownload(trackId: String) {
