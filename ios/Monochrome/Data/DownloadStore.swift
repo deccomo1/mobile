@@ -62,7 +62,10 @@ final class DownloadStore {
 
     func entry(_ id: String) -> DownloadEntry? { index[id] }
     func isDownloaded(_ id: String) -> Bool { index[id]?.state == .done }
-    func canPlay(_ track: Track) -> Bool { track.playable && !MenuStore.shared.hides(track) && (!offline || isDownloaded(track.id)) }
+    func canPlay(_ track: Track) -> Bool {
+        if DesktopStreams.shared.isDesktop(track.id) { return track.playable && !MenuStore.shared.hides(track) }
+        return track.playable && !MenuStore.shared.hides(track) && (!offline || isDownloaded(track.id))
+    }
 
     func status(_ tracks: [Track]) -> CollectionDownload {
         let playable = tracks.filter(\.playable)

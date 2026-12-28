@@ -533,6 +533,9 @@ final class PlayerEngine {
     }
 
     private func resolve(_ track: Track) async throws -> StreamInfo {
+        if let info = DesktopStreams.shared.streamInfo(trackId: track.id, quality: library.state.quality) {
+            return info
+        }
         if data.localFile(trackId: track.id) != nil {
             return try await data.resolveStream(trackId: track.id, quality: library.state.quality)
         }
