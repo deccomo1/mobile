@@ -19,9 +19,15 @@ jobs:
           toolchain: 1.100.1
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Restore Rust build cache
+        id: rust-cache
+        uses: actions/cache/restore@v4
         with:
-          workspaces: core
+          path: |
+            core/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: mobile-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.lock') }}
 
       - name: Install XcodeGen
         run: |
@@ -54,7 +60,9 @@ jobs:
             -output "$PKG/MonoCoreFFI.xcframework"
 
       - name: Install Metal toolchain
-        run: sudo xcodebuild -downloadComponent MetalToolchain
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
 
       - name: Archive
         working-directory: ios
@@ -80,3 +88,13 @@ jobs:
           name: ios-ipa
           path: dist/*.ipa
           if-no-files-found: error
+
+      - name: Save Rust build cache
+        if: always() && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            core/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: mobile-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.lock') }}
