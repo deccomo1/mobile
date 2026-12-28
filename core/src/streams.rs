@@ -308,7 +308,8 @@ fn format_of(raw: &str) -> &'static str {
 }
 
 fn grant_of(o: &Obj, requested: &str) -> Option<Grant> {
-    let url = str_of(o, "url").filter(|u| u.starts_with("http"))?;
+    // Some sources return a relative `/a/...` URL; resolve it against the API root.
+    let url = str_of(o, "url").filter(|u| u.starts_with("http") || u.starts_with('/'))?;
     let rid = str_of(o, "rid")?;
     let quality = str_of(o, "quality").unwrap_or_else(|| requested.to_string());
     let raw = str_of(o, "format").unwrap_or_default();
@@ -561,7 +562,12 @@ impl Streams {
             let retry_after = res.headers().get("retry-after").and_then(|h| h.to_str().ok()).map(str::to_string);
             let body = res.text().await.unwrap_or_default();
             match parse_play(status, retry_after.as_deref(), &body, quality) {
-                PlayReply::Grant(g) => return Ok(self.granted(track_id, quality, choice, g)),
+                PlayReply::Grant(mut g) => {
+                    if g.url.starts_with('/') {
+                        g.url = format!("{}{}", root.trim_end_matches('/'), g.url);
+                    }
+                    return Ok(self.granted(track_id, quality, choice, g));
+                }
                 PlayReply::Unavailable => {
                     self.unavailable.lock().unwrap().insert(key.to_string(), now_ms() + UNAVAILABLE_MS);
                     return Err(no_stream(404));
@@ -697,6 +703,31 @@ impl Streams {
     pub fn forget_inner(&self, track_id: &str) {
         let prefix = format!("{track_id}|");
         self.cache.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    /// Marks the current grant as failed (so the next resolve passes `failed=<rid>` and the
+    /// API can offer another source) and drops cached/unavailable state for retries.
+    pub(crate) fn mark_download_failed(&self, track_id: &str) {
+        let note = self.plays.lock().unwrap().get_mut(track_id).and_then(|p| p.settle(false, true, now_ms()));
+        if let Some(n) = note {
+            self.send_report(n);
+        }
+        let prefix = format!("{track_id}|");
+        self.unavailable.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+        self.forget_inner(track_id);
+    }
+
+    pub(crate) fn has_failed_source(&self, track_id: &str) -> bool {
+        self.plays.lock().unwrap().get(track_id).is_some_and(|p| p.failed.is_some())
+    }
+
+    /// Clears the excluded-source state so the original source can be granted again.
+    pub(crate) fn reset_failed_source(&self, track_id: &str) {
+        let prefix = format!("{track_id}|");
+        self.unavailable.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+        self.plays.lock().unwrap().remove(track_id);
+        self.strikes.lock().unwrap().remove(track_id);
+        self.forget_inner(track_id);
     }
 
     pub fn forget_quality(&self, track_id: &str, quality: &str) {
@@ -932,6 +963,8 @@ pub(crate) mod tests {
         assert_eq!((g.url.as_str(), g.rid.as_str(), g.exp, g.lossless, g.format.as_str(), g.source.as_str()), ("https://vega.monochrome.st/a/tk", "r9", 1900000000, true, "flac", "x"));
         let PlayReply::Grant(g) = parse_play(200, None, r#"{"url":"https://r2/x","rid":"a","format":"aac","bitrate":256000}"#, "high") else { panic!() };
         assert_eq!((g.lossless, g.format.as_str(), g.bitrate, g.exp), (false, "aac", Some(256), 0));
+        let PlayReply::Grant(g) = parse_play(200, None, r#"{"url":"/a/relative","rid":"b","lossless":true,"format":"flac"}"#, "lossless") else { panic!() };
+        assert_eq!((g.url.as_str(), g.lossless), ("/a/relative", true));
         assert_eq!(parse_play(200, None, r#"{"rid":"a"}"#, "high"), PlayReply::Failed(200));
         assert_eq!(parse_play(404, None, r#"{"error":"NOT_AVAILABLE"}"#, "high"), PlayReply::Unavailable);
         assert_eq!(parse_play(401, None, r#"{"error":"SESSION_REQUIRED"}"#, "high"), PlayReply::SessionRequired);

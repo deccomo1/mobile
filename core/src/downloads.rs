@@ -21,7 +21,7 @@ use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 
 const MAX_ACTIVE: usize = 2;
-const ATTEMPTS: u32 = 4;
+const ATTEMPTS: u32 = 5;
 const PROGRESS_INTERVAL_MS: i64 = 250;
 const COVER_TIMEOUT: Duration = Duration::from_secs(15);
 const STAGED: &str = ".staged";
@@ -541,6 +541,7 @@ impl Downloads {
             }
             switched = false;
             let info = self.resolve(id, item.quality).await;
+            let resolved = info.is_ok();
             let choice = info.as_ref().ok().and_then(|i| i.choice);
             let result = match info {
                 Ok(info) => self.fetch(&item, info).await,
@@ -567,6 +568,24 @@ impl Downloads {
                 Err(e) => {
                     error = e.to_string();
                     let gone = matches!(e, CoreError::Api { code: 404 | 451, .. } | CoreError::Malformed(_));
+                    if resolved && choice.is_none() {
+                        // Automatic source failed: exclude that source via its grant id so the
+                        // next resolve can be handed a different one by the API.
+                        self.streams.mark_download_failed(id);
+                        let _ = tokio::fs::remove_file(self.index.part(id)).await;
+                        if attempt + 1 < ATTEMPTS {
+                            switched = true;
+                            continue;
+                        }
+                        break;
+                    }
+                    if gone && choice.is_none() && attempt + 1 < ATTEMPTS && self.streams.has_failed_source(id) {
+                        // No alternate source was offered; retry the original source with a
+                        // fresh grant instead of giving up on a stale excluded-source state.
+                        self.streams.reset_failed_source(id);
+                        switched = true;
+                        continue;
+                    }
                     if let Some(choice) = choice.filter(|_| gone || attempt + 2 == ATTEMPTS) {
                         let _ = tokio::fs::remove_file(self.index.part(id)).await;
                         self.streams.fall_back(id, item.quality.param(), choice);
@@ -580,6 +599,9 @@ impl Downloads {
             }
         }
         self.progress.lock().unwrap().remove(id);
+        let _ = tokio::fs::remove_file(self.index.part(id)).await;
+        // Leave no stale excluded-source/unavailable state behind so a manual retry starts fresh.
+        self.streams.reset_failed_source(id);
         self.update_item(id, |i| {
             i.state = DownloadState::Failed;
             i.error = Some(error);
@@ -951,6 +973,82 @@ mod tests {
         assert_eq!((item.state, item.bytes), (DownloadState::Completed, 200));
         assert_eq!(*l.sources.lock().unwrap(), [("Song".to_string(), crate::streams::SourceChoice::Source2)]);
         assert!(seen.lock().unwrap().contains(&"/gone".to_string()));
+    }
+
+    fn wait_for(d: &Downloads, id: &str) -> DownloadItem {
+        for _ in 0..200 {
+            if d.index.get(id).is_some_and(|i| matches!(i.state, DownloadState::Completed | DownloadState::Failed)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        d.index.get(id).unwrap()
+    }
+
+    #[test]
+    fn failed_download_switches_source_and_resolves_relative_urls() {
+        let (root, seen) = crate::streams::tests::server(|p| {
+            if p.starts_with("/v2/play/") {
+                let (url, rid, source) = if p.contains("failed=r-bad") { ("/a/good", "r-good", "Cesium") } else { ("/a/bad", "r-bad", "Bromine") };
+                return (
+                    200,
+                    serde_json::json!({
+                        "url": url, "rid": rid, "source": source, "exp": now_ms() / 1000 + 86_400,
+                        "quality": "lossless", "lossless": true, "format": "flac"
+                    })
+                    .to_string(),
+                );
+            }
+            match p {
+                "/a/bad" => (503, String::new()),
+                "/a/good" => (200, format!("fLaC{}", "0".repeat(38))),
+                _ => (404, String::new()),
+            }
+        });
+        let (d, _streams, _l) = crate::streams::tests::downloads(&root);
+        d.enqueue(vec![item("1", DownloadState::Queued).track]);
+        let got = wait_for(&d, "1");
+        assert_eq!(got.state, DownloadState::Completed, "error: {:?}", got.error);
+        assert_eq!(got.bytes, 42);
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|p| p.starts_with("/v2/play/1?") && p.contains("failed=r-bad")), "{seen:?}");
+        assert!(seen.iter().any(|p| p == "/a/good"), "{seen:?}");
+    }
+
+    #[test]
+    fn failed_download_retries_original_source_when_no_fallback() {
+        let fresh = Arc::new(Mutex::new(0usize));
+        let count = fresh.clone();
+        let (root, seen) = crate::streams::tests::server(move |p| {
+            if p.starts_with("/v2/play/") {
+                if p.contains("failed=") {
+                    return (404, r#"{"error":"NOT_AVAILABLE"}"#.into());
+                }
+                let mut n = count.lock().unwrap();
+                *n += 1;
+                let (url, rid) = if *n == 1 { ("/a/bad", "r-1") } else { ("/a/good", "r-2") };
+                return (
+                    200,
+                    serde_json::json!({
+                        "url": url, "rid": rid, "exp": now_ms() / 1000 + 86_400,
+                        "quality": "lossless", "lossless": true, "format": "flac"
+                    })
+                    .to_string(),
+                );
+            }
+            match p {
+                "/a/bad" => (503, String::new()),
+                "/a/good" => (200, format!("fLaC{}", "0".repeat(38))),
+                _ => (404, String::new()),
+            }
+        });
+        let (d, _streams, _l) = crate::streams::tests::downloads(&root);
+        d.enqueue(vec![item("1", DownloadState::Queued).track]);
+        let got = wait_for(&d, "1");
+        assert_eq!(got.state, DownloadState::Completed, "error: {:?}", got.error);
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|p| p.contains("failed=r-1")), "{seen:?}");
+        assert_eq!(seen.iter().filter(|p| p.starts_with("/v2/play/1?") && !p.contains("failed=")).count(), 2, "{seen:?}");
     }
 
     #[test]

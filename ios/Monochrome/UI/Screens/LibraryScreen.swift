@@ -282,6 +282,10 @@ private struct DownloadsPage: View {
         let done = downloads.done.map(\.track)
         let pending = downloads.pending
         let failed = pending.filter { if case .failed = $0.state { true } else { false } }
+        let active = pending.contains { $0.state == .queued || $0.state == .running }
+        let heading = failed.isEmpty
+            ? String(localized: "Downloading")
+            : active ? String(localized: "Downloading · \(failed.count) failed") : String(localized: "\(failed.count) failed")
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 storage(count: done.count)
@@ -317,7 +321,7 @@ private struct DownloadsPage: View {
                 }
                 if !pending.isEmpty {
                     HStack {
-                        Text(failed.isEmpty ? "Downloading" : "Downloading · \(failed.count) failed").mono(.titleMedium).foregroundStyle(Mono.muted)
+                        Text(heading).mono(.titleMedium).foregroundStyle(Mono.muted)
                         Spacer()
                         if !failed.isEmpty {
                             Button("Retry") { downloads.retry(failed.map(\.id)) }
@@ -329,7 +333,20 @@ private struct DownloadsPage: View {
                     }
                     .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 4)
                     ForEach(pending) { e in
-                        TrackRow(track: e.track) {}
+                        if case .failed(let message) = e.state {
+                            VStack(alignment: .leading, spacing: 0) {
+                                TrackRow(track: e.track) {}
+                                Text(message)
+                                    .mono(.bodySmall)
+                                    .foregroundStyle(Mono.error)
+                                    .padding(.leading, 80)
+                                    .padding(.trailing, 20)
+                                    .padding(.bottom, 8)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
+                            TrackRow(track: e.track) {}
+                        }
                     }
                 }
                 if !done.isEmpty {
