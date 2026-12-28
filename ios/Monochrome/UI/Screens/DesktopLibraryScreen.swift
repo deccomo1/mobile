@@ -7,6 +7,7 @@ struct DesktopLibraryPage: View {
     @State private var code = ""
     @State private var selectedAlbum: Album?
     @State private var connecting = false
+    @State private var confirmRemoveDownloads = false
 
     var body: some View {
         Group {
@@ -83,13 +84,26 @@ struct DesktopLibraryPage: View {
                         Text(desktop.name.isEmpty ? String(localized: "Monochrome Desktop") : desktop.name)
                             .mono(.titleLarge)
                             .foregroundStyle(Mono.text)
-                        Text("\(desktop.albums.count) albums • \(desktop.tracks.count) songs • \(formatDuration(totalMs))")
+                        Text(summary(totalMs))
                             .mono(.bodySmall)
                             .foregroundStyle(Mono.muted)
                     }
                     Spacer(minLength: 8)
                     if desktop.loading {
                         ProgressView().controlSize(.small).tint(Mono.muted)
+                    }
+                    if desktop.downloadedCount > 0 {
+                        Button {
+                            confirmRemoveDownloads = true
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Mono.muted)
+                                .frame(width: 38, height: 38)
+                                .background(Mono.elevated, in: Circle())
+                        }
+                        .buttonStyle(PressStyle())
+                        .accessibilityLabel("Remove downloads")
                     }
                     Button {
                         Task { await desktop.refresh() }
@@ -183,6 +197,26 @@ struct DesktopLibraryPage: View {
         .sheet(item: $selectedAlbum) { album in
             DesktopAlbumSheet(album: album, tracks: desktop.albumTracks[album.id] ?? [])
         }
+        .alert("Remove downloaded files?", isPresented: $confirmRemoveDownloads) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                desktop.removeAllDownloads()
+            }
+        } message: {
+            Text("This removes downloaded local files from this iPhone. You can download them again while connected to Monochrome Desktop.")
+        }
+    }
+
+    private func summary(_ totalMs: Int64) -> String {
+        var parts = [
+            String(localized: "\(desktop.albums.count) albums"),
+            String(localized: "\(desktop.tracks.count) songs"),
+            formatDuration(totalMs),
+        ]
+        if desktop.downloadedCount > 0 {
+            parts.append(String(localized: "\(desktop.downloadedCount) downloaded"))
+        }
+        return parts.joined(separator: " • ")
     }
 
     @MainActor
@@ -201,6 +235,8 @@ private struct DesktopTrackRow: View {
     let index: Int?
     let onTap: () -> Void
     @Environment(PlayerEngine.self) private var player
+    @Environment(DesktopLibraryStore.self) private var desktop
+    @Environment(Router.self) private var router
     @Environment(\.accent) private var accent
 
     var body: some View {
@@ -237,11 +273,44 @@ private struct DesktopTrackRow: View {
                 .mono(.bodySmall)
                 .foregroundStyle(Mono.muted)
                 .monospacedDigit()
+            downloadButton
         }
         .padding(.horizontal, 20)
         .padding(.vertical, ThemeLook.space(7))
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
+    }
+
+    @ViewBuilder private var downloadButton: some View {
+        if desktop.isDownloaded(track.id) {
+            Button {
+                desktop.removeDownload(trackId: track.id)
+                router.showToast(String(localized: "Download removed"))
+            } label: {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(PressStyle(scale: 0.88))
+            .accessibilityLabel("Remove download")
+        } else if desktop.isDownloading(track.id) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(Mono.muted)
+                .frame(width: 30, height: 30)
+        } else {
+            Button {
+                Task { await desktop.download(track: track) }
+            } label: {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Mono.muted)
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(PressStyle(scale: 0.88))
+            .accessibilityLabel("Download")
+        }
     }
 }
 
@@ -249,7 +318,16 @@ private struct DesktopAlbumSheet: View {
     let album: Album
     let tracks: [Track]
     @Environment(PlayerEngine.self) private var player
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(\.dismiss) private var dismiss
+
+    private var pendingDownloads: [Track] {
+        tracks.filter { !desktop.isDownloaded($0.id) && !desktop.isDownloading($0.id) }
+    }
+
+    private var isDownloading: Bool {
+        tracks.contains { desktop.isDownloading($0.id) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -279,6 +357,21 @@ private struct DesktopAlbumSheet: View {
                         }
                         PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
                             player.play(tracks, shuffle: true, from: album.title)
+                        }
+                        PillButton(
+                            title: isDownloading
+                                ? String(localized: "Downloading…")
+                                : pendingDownloads.isEmpty
+                                  ? String(localized: "Downloaded")
+                                  : String(localized: "Download"),
+                            icon: isDownloading
+                                ? nil
+                                : pendingDownloads.isEmpty
+                                  ? "checkmark.circle.fill"
+                                  : "arrow.down.circle"
+                        ) {
+                            guard !isDownloading, !pendingDownloads.isEmpty else { return }
+                            Task { await desktop.downloadAlbum(tracks) }
                         }
                         Spacer(minLength: 0)
                     }
