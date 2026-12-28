@@ -4,6 +4,7 @@ private let songRowHeight: CGFloat = 62
 
 struct HomeScreen: View {
     @Environment(LibraryStore.self) private var library
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(HomeFeedStore.self) private var feed
     @Environment(Router.self) private var router
     @State private var tab = 0
@@ -162,7 +163,7 @@ struct HomeScreen: View {
             }
             return JumpItem(
                 id: "\(r.kind.rawValue):\(r.id)", title: own?.name ?? (r.kind == .mix ? savedMixTitle(id: r.id, title: r.title) : r.title), subtitle: subtitle,
-                artwork: own.map { $0.cover ?? $0.images.first } ?? CoverStore.shared.display(r.artwork, album: r.kind == .album ? r.id : nil), circle: r.kind == .artist
+                artwork: own.map { desktop.playlistCover($0) } ?? CoverStore.shared.display(r.artwork, album: r.kind == .album ? r.id : nil), circle: r.kind == .artist
             ) {
                 switch r.kind {
                 case .album: router.open(.album(r.id))
@@ -174,7 +175,7 @@ struct HomeScreen: View {
         }
         let seen = Set(fromRecents.map(\.id))
         let extra = s.playlists.sorted { $0.updatedAt > $1.updatedAt }.filter { !seen.contains("playlist:\($0.id)") }.map { p in
-            JumpItem(id: "playlist:\(p.id)", title: p.name, subtitle: String(localized: "Playlist"), artwork: p.cover ?? p.images.first, circle: false) {
+            JumpItem(id: "playlist:\(p.id)", title: p.name, subtitle: String(localized: "Playlist"), artwork: desktop.playlistCover(p), circle: false) {
                 router.open(.playlist(p.id))
             }
         }

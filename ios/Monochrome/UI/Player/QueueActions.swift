@@ -3,6 +3,7 @@ import SwiftUI
 struct QueueActions: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(LibraryStore.self) private var library
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(DownloadStore.self) private var downloads
     @Environment(Router.self) private var router
 
@@ -48,9 +49,14 @@ struct QueueActions: View {
     }
 
     private func download() {
-        let tracks = player.queueTracks.filter { $0.playable && !downloads.isDownloaded($0.id) }
-        guard !tracks.isEmpty else { return router.showToast(String(localized: "Queue is already downloaded")) }
-        downloads.download(tracks)
-        router.showToast(String(localized: "Downloading \(tracks.count) songs"))
+        let queue = player.queueTracks
+        let catalog = queue.filter { !desktop.isLocalFile($0) && $0.playable && !downloads.isDownloaded($0.id) }
+        var seen = Set<String>()
+        let local = queue.compactMap { desktop.isLocalFile($0) ? desktop.actualTrack(for: $0) : nil }
+            .filter { desktop.downloadStatus[$0.id] == nil && seen.insert($0.id).inserted }
+        guard !catalog.isEmpty || !local.isEmpty else { return router.showToast(String(localized: "Queue is already downloaded")) }
+        if !catalog.isEmpty { downloads.download(catalog) }
+        if !local.isEmpty { Task { await desktop.downloadCollection(local) } }
+        router.showToast(String(localized: "Downloading \(catalog.count + local.count) songs"))
     }
 }

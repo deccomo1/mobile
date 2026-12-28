@@ -4,6 +4,7 @@ import UIKit
 struct TrackMenuExtras: View {
     let track: Track
     @Environment(LibraryStore.self) private var library
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var slot = MenuStore.shared.slot
@@ -11,11 +12,14 @@ struct TrackMenuExtras: View {
     private var menu: MenuStore { .shared }
 
     var body: some View {
+        let local = desktop.isLocalFile(track)
         VStack(spacing: 0) {
-            SheetAction(icon: "link", label: String(localized: "Copy link")) {
-                UIPasteboard.general.string = MenuStore.link("track", track.id).absoluteString
-                router.showToast(String(localized: "Link copied to clipboard!"))
-                dismiss()
+            if !local {
+                SheetAction(icon: "link", label: String(localized: "Copy link")) {
+                    UIPasteboard.general.string = MenuStore.link("track", track.id).absoluteString
+                    router.showToast(String(localized: "Link copied to clipboard!"))
+                    dismiss()
+                }
             }
             SheetAction(icon: "info.circle", label: String(localized: "Track info")) { info = true }
             if let slot, library.playlist(slot.id)?.tracks[safe: slot.index]?.track.id == track.id {
@@ -25,20 +29,22 @@ struct TrackMenuExtras: View {
                     dismiss()
                 }
             }
-            SheetAction(icon: "nosign", label: menu.isBlocked(track: track.id) ? String(localized: "Unblock track") : String(localized: "Block track")) {
-                router.showToast(menu.toggleBlock(track))
-                dismiss()
-            }
-            if let albumId = track.albumId {
-                SheetAction(icon: "nosign", label: menu.isBlocked(album: albumId) ? String(localized: "Unblock album") : String(localized: "Block album")) {
-                    router.showToast(menu.toggleBlock(Album(id: albumId, title: track.albumTitle ?? String(localized: "Unknown Album"), artists: track.artists, artwork: track.artwork)))
+            if !local {
+                SheetAction(icon: "nosign", label: menu.isBlocked(track: track.id) ? String(localized: "Unblock track") : String(localized: "Block track")) {
+                    router.showToast(menu.toggleBlock(track))
                     dismiss()
                 }
-            }
-            ForEach(track.linkedArtists, id: \.id) { artist in
-                SheetAction(icon: "nosign", label: track.artistAction(menu.isBlocked(artist: artist.id) ? String(localized: "Unblock artist") : String(localized: "Block artist"), artist)) {
-                    router.showToast(menu.toggleBlock(artist: artist))
-                    dismiss()
+                if let albumId = track.albumId {
+                    SheetAction(icon: "nosign", label: menu.isBlocked(album: albumId) ? String(localized: "Unblock album") : String(localized: "Block album")) {
+                        router.showToast(menu.toggleBlock(Album(id: albumId, title: track.albumTitle ?? String(localized: "Unknown Album"), artists: track.artists, artwork: track.artwork)))
+                        dismiss()
+                    }
+                }
+                ForEach(track.linkedArtists, id: \.id) { artist in
+                    SheetAction(icon: "nosign", label: track.artistAction(menu.isBlocked(artist: artist.id) ? String(localized: "Unblock artist") : String(localized: "Block artist"), artist)) {
+                        router.showToast(menu.toggleBlock(artist: artist))
+                        dismiss()
+                    }
                 }
             }
         }
@@ -86,6 +92,7 @@ struct TrackInfoSheet: View {
     let track: Track
     @Environment(AppModel.self) private var model
     @Environment(LibraryStore.self) private var library
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(PlayerEngine.self) private var player
     @State private var page: AlbumPage?
 
@@ -111,7 +118,7 @@ struct TrackInfoSheet: View {
         }
         .menuSheet()
         .task {
-            guard let id = track.albumId else { return }
+            guard !desktop.isLocalFile(track), let id = track.albumId else { return }
             page = try? await model.data.album(id)
         }
     }

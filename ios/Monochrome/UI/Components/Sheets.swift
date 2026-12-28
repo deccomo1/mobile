@@ -17,9 +17,10 @@ func isImageURL(_ s: String) -> Bool {
 struct PlaylistCover: View {
     let playlist: UserPlaylist
     var radius: CGFloat = 4
+    @Environment(DesktopLibraryStore.self) private var desktop
 
     var body: some View {
-        let images = playlist.images
+        let images = desktop.playlistImages(playlist)
         if let cover = playlist.cover {
             Artwork(url: cover, radius: radius, pixels: 320)
         } else if images.count < 4 {
@@ -187,6 +188,7 @@ struct TrackMenuSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(LibraryStore.self) private var library
     @Environment(PlayerEngine.self) private var player
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(Router.self) private var router
     @Environment(DownloadStore.self) private var downloads
     @Environment(PartyStore.self) private var party
@@ -194,6 +196,7 @@ struct TrackMenuSheet: View {
     @State private var loadingAlbum = false
 
     var body: some View {
+        let local = desktop.isLocalFile(track)
         let liked = library.isLiked(track.id)
         let download = downloads.entry(track.id)
         VStack(spacing: 0) {
@@ -201,11 +204,15 @@ struct TrackMenuSheet: View {
                 .padding(.top, 8)
             Divider().overlay(Mono.line)
             Color.clear.frame(height: 6)
-            SheetAction(icon: liked ? "heart.fill" : "heart", label: liked ? String(localized: "Remove from Liked Songs") : String(localized: "Add to Liked Songs")) {
-                act { library.toggleLike(track) }
+            if !local {
+                SheetAction(icon: liked ? "heart.fill" : "heart", label: liked ? String(localized: "Remove from Liked Songs") : String(localized: "Add to Liked Songs")) {
+                    act { library.toggleLike(track) }
+                }
             }
             SheetAction(icon: "plus.circle", label: String(localized: "Add to playlist…")) { addToPlaylist([track]) }
-            if track.playable {
+            if local {
+                localDownloadActions
+            } else if track.playable {
                 switch download?.state {
                 case nil:
                     SheetAction(icon: "arrow.down.circle", label: String(localized: "Download")) {
@@ -228,7 +235,7 @@ struct TrackMenuSheet: View {
                     }
                 }
             }
-            if let albumId = track.albumId {
+            if !local, let albumId = track.albumId {
                 SheetAction(icon: "rectangle.stack.badge.plus", label: loadingAlbum ? String(localized: "Loading album…") : String(localized: "Add album to playlist…")) {
                     guard !loadingAlbum else { return }
                     loadingAlbum = true
@@ -247,38 +254,61 @@ struct TrackMenuSheet: View {
                     act { player.addToQueue(track); router.showToast(String(localized: "Added to queue")) }
                 }
             }
-            if party.state != nil, track.playable {
+            if !local, party.state != nil, track.playable {
                 SheetAction(icon: "person.2", label: String(localized: "Request in party")) { act { party.request(track) } }
             }
-            if track.playable, !isUnreleasedTrackId(track.id) {
+            if !local, track.playable, !isUnreleasedTrackId(track.id) {
                 if !party.following {
                     SheetAction(icon: "dot.radiowaves.left.and.right", label: String(localized: "Start radio")) { act { model.startRadio([track], title: track.title, type: "track") } }
                 }
                 SheetAction(icon: "square.stack.3d.down.right", label: String(localized: "Start mix")) { act { router.open(.mix(MixIds.track(track.id))) } }
             }
-            if let albumId = track.albumId {
+            if !local, let albumId = track.albumId {
                 SheetAction(icon: "square.stack", label: String(localized: "Go to album")) { act { router.open(.album(albumId)) } }
             }
-            ForEach(track.linkedArtists, id: \.id) { artist in
-                SheetAction(icon: "person", label: track.artistAction(String(localized: "Go to artist"), artist)) { act { router.open(.artist(artist.id)) } }
-            }
-            ShareLink(item: "\(track.title) — \(track.artistLine)\nhttps://monochrome.st/track/\(track.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~:"))) ?? track.id)") {
-                HStack(spacing: 18) {
-                    Image(systemName: "square.and.arrow.up").font(.system(size: 19)).foregroundStyle(Mono.muted).frame(width: 24)
-                    Text("Share").mono(.bodyLarge).foregroundStyle(Mono.text)
-                    Spacer()
+            if !local {
+                ForEach(track.linkedArtists, id: \.id) { artist in
+                    SheetAction(icon: "person", label: track.artistAction(String(localized: "Go to artist"), artist)) { act { router.open(.artist(artist.id)) } }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .contentShape(Rectangle())
+                ShareLink(item: "\(track.title) — \(track.artistLine)\nhttps://monochrome.st/track/\(track.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~:"))) ?? track.id)") {
+                    HStack(spacing: 18) {
+                        Image(systemName: "square.and.arrow.up").font(.system(size: 19)).foregroundStyle(Mono.muted).frame(width: 24)
+                        Text("Share").mono(.bodyLarge).foregroundStyle(Mono.text)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(RowPressStyle())
+                SourceAction(track: track)
+                CoverActions(target: CoverTarget(kind: .track, id: track.id, original: track.artwork))
             }
-            .buttonStyle(RowPressStyle())
-            SourceAction(track: track)
-            CoverActions(target: CoverTarget(kind: .track, id: track.id, original: track.artwork))
             TrackMenuExtras(track: track)
             Color.clear.frame(height: 8)
         }
         .menuSheet()
+    }
+
+    @ViewBuilder private var localDownloadActions: some View {
+        if desktop.downloadStatus(for: track) == .downloaded {
+            SheetAction(icon: "arrow.down.circle.fill", label: String(localized: "Remove download"), tint: model.accent) {
+                act { desktop.removeLocalDownload(track); router.showToast(String(localized: "Download removed")) }
+            }
+        } else if desktop.downloadStatus(for: track) == .downloading {
+            SheetAction(icon: "arrow.down.circle", label: String(localized: "Downloading…"), tint: Mono.muted) {}
+        } else {
+            SheetAction(icon: "arrow.down.circle", label: String(localized: "Download to iPhone")) {
+                guard desktop.actualTrack(for: track) != nil else {
+                    router.showToast(String(localized: "Reconnect to Monochrome Desktop to download this track"))
+                    return
+                }
+                act {
+                    Task { await desktop.downloadLocal(track) }
+                    router.showToast(String(localized: "Downloading"))
+                }
+            }
+        }
     }
 
     private func act(_ block: () -> Void) {
@@ -292,10 +322,11 @@ struct TrackMenuSheet: View {
     }
 
     private func addToPlaylist(_ tracks: [Track]) {
+        let portable = tracks.map { desktop.playlistTrack(from: $0) ?? $0 }
         dismiss()
         Task {
             try? await Task.sleep(for: .milliseconds(450))
-            router.addToPlaylist = tracks
+            router.addToPlaylist = portable
         }
     }
 }
@@ -303,14 +334,20 @@ struct TrackMenuSheet: View {
 struct AddToPlaylistSheet: View {
     let tracks: [Track]
     @Environment(LibraryStore.self) private var library
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var creating = false
 
+    private var items: [Track] {
+        tracks.map { desktop.playlistTrack(from: $0) ?? $0 }
+    }
+
     var body: some View {
         let ordered = ordered
+        let items = items
         VStack(alignment: .leading, spacing: 0) {
-            Text("Add \(tracks.count) songs to playlist")
+            Text("Add \(items.count) songs to playlist")
                 .mono(.titleMedium)
                 .foregroundStyle(Mono.text)
                 .padding(20)
@@ -331,8 +368,8 @@ struct AddToPlaylistSheet: View {
                     }
                     .buttonStyle(RowPressStyle())
                     ForEach(ordered) { p in
-                        let contains = tracks.count == 1 && p.tracks.contains { $0.track.id == tracks[0].id }
-                        Button { add(to: p) } label: {
+                        let contains = items.count == 1 && p.tracks.contains { $0.track.id.lowercased() == items[0].id.lowercased() }
+                        Button { add(to: p, items) } label: {
                             HStack(spacing: 14) {
                                 PlaylistCover(playlist: p).frame(width: 48, height: 48)
                                 VStack(alignment: .leading, spacing: 2) {
@@ -365,7 +402,7 @@ struct AddToPlaylistSheet: View {
         .sheetChrome()
         .sheet(isPresented: $creating) {
             PlaylistEditor(initial: nil) { name, description, cover, isPublic in
-                let p = library.createPlaylist(name: name, tracks: tracks, description: description, cover: cover, isPublic: isPublic)
+                let p = library.createPlaylist(name: name, tracks: items, description: description, cover: cover, isPublic: isPublic)
                 router.showToast(String(localized: "Added to \(p.name)"))
                 creating = false
                 dismiss()
@@ -379,7 +416,7 @@ struct AddToPlaylistSheet: View {
         return (pins + s.playlists.filter { !s.pinned.contains($0.id) }.sorted { $0.updatedAt > $1.updatedAt }).filter { $0.smart == nil }
     }
 
-    private func add(to p: UserPlaylist) {
+    private func add(to p: UserPlaylist, _ tracks: [Track]) {
         let added = library.addTracks(p.id, tracks)
         router.showToast(added == 0 ? String(localized: "Already in \(p.name)") : String(localized: "Added \(added) songs to \(p.name)"))
         dismiss()
@@ -530,6 +567,7 @@ struct PlaylistMenuSheet: View {
     let playlistId: String
     @Environment(AppModel.self) private var model
     @Environment(LibraryStore.self) private var library
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var picking = false
@@ -539,6 +577,7 @@ struct PlaylistMenuSheet: View {
         if let playlist = library.playlist(playlistId) {
             let current = library.folderOf(playlist.id)
             let pinned = library.isPinned(playlist.id)
+            let radioTracks = playlist.tracks.map(\.track).filter { !desktop.isLocalFile($0) }
             VStack(alignment: .leading, spacing: 0) {
                 SheetHeader(artwork: AnyView(PlaylistCover(playlist: playlist).frame(width: 48, height: 48)), title: playlist.name, subtitle: current.map { String(localized: "In \($0.name)") } ?? playlist.subtitle)
                     .padding(.top, 8)
@@ -548,8 +587,8 @@ struct PlaylistMenuSheet: View {
                         library.togglePin(playlist.id)
                         dismiss()
                     }
-                    if !playlist.tracks.isEmpty {
-                        SheetAction(icon: "dot.radiowaves.left.and.right", label: String(localized: "Start radio")) { model.startRadio(playlist.tracks.map(\.track), title: playlist.name, type: "playlist"); dismiss() }
+                    if !radioTracks.isEmpty {
+                        SheetAction(icon: "dot.radiowaves.left.and.right", label: String(localized: "Start radio")) { model.startRadio(radioTracks, title: playlist.name, type: "playlist"); dismiss() }
                     }
                     SheetAction(icon: "folder", label: current == nil ? String(localized: "Move to folder") : String(localized: "Move to another folder")) {
                         withAnimation(.spring(ratio: 0.9, stiffness: 400)) { picking = true }

@@ -474,6 +474,7 @@ private struct PlaylistContent: View {
     let playlist: UserPlaylist
     let editable: Bool
     @Environment(LibraryStore.self) private var library
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(PlayerEngine.self) private var player
     @Environment(Router.self) private var router
     @Environment(AccountStore.self) private var account
@@ -488,6 +489,7 @@ private struct PlaylistContent: View {
     @State private var sharing = false
     @State private var checking = false
     @State private var missing: [ImportEntry] = []
+    @State private var showLocalPicker = false
     private let rowHeight: CGFloat = 56
     private var manual: Bool { editable && playlist.smart == nil }
     private var mine: Bool { playlist.shared?.owner ?? true }
@@ -500,7 +502,7 @@ private struct PlaylistContent: View {
     }
 
     var body: some View {
-        let tracks = playlist.tracks.map(\.track)
+        let tracks = desktop.hydratedTracks(playlist.tracks.map(\.track))
         DetailScaffold(title: playlist.name, tint: accent, threshold: 420) {
             LazyVStack(alignment: .leading, spacing: 0) {
                 header(tracks)
@@ -524,11 +526,14 @@ private struct PlaylistContent: View {
                 Color.clear.frame(height: 16)
             }
         }
-        .modifier(ExtractedAccent(url: playlist.cover ?? playlist.images.first, accent: $accent))
+        .modifier(ExtractedAccent(url: desktop.playlistCover(playlist), accent: $accent))
         .trackSelectable("playlist:\(playlist.id)")
         .onAppear {
             order = keyed(playlist.tracks)
-            library.recordRecent(.playlist, id: playlist.id, title: playlist.name, subtitle: nil, artwork: playlist.cover ?? playlist.images.first)
+            library.recordRecent(.playlist, id: playlist.id, title: playlist.name, subtitle: nil, artwork: desktop.playlistCover(playlist))
+        }
+        .sheet(isPresented: $showLocalPicker) {
+            LocalTrackPickerSheet(playlist: playlist)
         }
         .task(id: playlist.smart != nil) { if editable, playlist.smart != nil { await library.refreshSmart(playlist.id) } }
         .task(id: link?.url) { if link != nil { check(manual: false) } }
@@ -673,6 +678,9 @@ private struct PlaylistContent: View {
                                 router.showToast(String(localized: "New songs won't be added anymore"))
                             } label: { Label("Stop adding new songs", systemImage: "xmark.circle") }
                         }
+                        if manual, !desktop.tracks.isEmpty {
+                            Button { showLocalPicker = true } label: { Label("Add local files…", systemImage: "desktopcomputer") }
+                        }
                         Button(role: .destructive) { ask = .delete } label: {
                             if mine { Label("Delete", systemImage: "trash") } else { Label("Leave playlist", systemImage: "rectangle.portrait.and.arrow.right") }
                         }
@@ -683,7 +691,7 @@ private struct PlaylistContent: View {
                 } else {
                     let saved = library.isSaved(ref: playlist.id)
                     Button {
-                        library.setSaved(ItemRef(kind: .playlist, id: playlist.id, title: playlist.name, subtitle: songCount(tracks.count), artwork: playlist.cover ?? playlist.images.first, count: tracks.count), saved: !saved)
+                        library.setSaved(ItemRef(kind: .playlist, id: playlist.id, title: playlist.name, subtitle: songCount(tracks.count), artwork: desktop.playlistCover(playlist), count: tracks.count), saved: !saved)
                         router.showToast(saved ? String(localized: "Removed from Library") : String(localized: "Saved to Library"))
                     } label: {
                         Image(systemName: saved ? "checkmark.circle.fill" : "plus.circle")
@@ -696,12 +704,14 @@ private struct PlaylistContent: View {
                     .accessibilityLabel(saved ? String(localized: "Remove from Library") : String(localized: "Save to Library"))
                     DownloadButton(tracks: tracks, size: 21, frame: 44, tint: accent)
                     IconButton(icon: "plus.square.on.square", size: 19, color: Mono.muted) {
-                        let copy = library.createPlaylist(name: playlist.name, tracks: tracks, description: playlist.description ?? "", cover: playlist.cover)
+                        let copyTracks = tracks.map { desktop.playlistTrack(from: $0) ?? $0 }
+                        let copy = library.createPlaylist(name: playlist.name, tracks: copyTracks, description: playlist.description ?? "", cover: playlist.cover)
                         router.showToast(String(localized: "Saved to your playlists"))
                         router.open(.playlist(copy.id))
                     }
                     IconButton(icon: "square.and.arrow.up", size: 19, color: Mono.muted) { sharing = true }
-                    if !tracks.isEmpty { RadioMixButtons(kind: .playlist, title: playlist.name, tracks: tracks) }
+                    let radioTracks = tracks.filter { !desktop.isLocalFile($0) }
+                    if !radioTracks.isEmpty { RadioMixButtons(kind: .playlist, title: playlist.name, tracks: radioTracks) }
                 }
                 Spacer()
                 if reorder {
@@ -765,9 +775,10 @@ private struct EditRow<G: Gesture>: View {
     let item: SavedTrack
     let onRemove: () -> Void
     let handle: G
+    @Environment(DesktopLibraryStore.self) private var desktop
 
     var body: some View {
-        let t = item.track
+        let t = desktop.hydrate(item.track)
         HStack(spacing: 0) {
             IconButton(icon: "xmark", size: 16, color: Mono.muted, action: onRemove)
             Artwork(url: t.cover, radius: 4, pixels: 132).frame(width: 44, height: 44).padding(.trailing, 12)

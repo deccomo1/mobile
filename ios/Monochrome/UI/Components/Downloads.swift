@@ -22,6 +22,7 @@ struct DownloadMark: View {
     let trackId: String
     var size: CGFloat = 12
     @Environment(DownloadStore.self) private var downloads
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(\.accent) private var accent
 
     var body: some View {
@@ -40,6 +41,17 @@ struct DownloadMark: View {
             }
             .padding(.trailing, 5)
             .accessibilityLabel(label(e.state))
+        } else if let local = desktop.downloadStatus(forTrackId: trackId) {
+            Group {
+                switch local {
+                case .downloaded:
+                    Image(systemName: "arrow.down.circle.fill").font(.system(size: size)).foregroundStyle(accent)
+                case .downloading:
+                    Image(systemName: "arrow.down.circle").font(.system(size: size)).foregroundStyle(Mono.faint)
+                }
+            }
+            .padding(.trailing, 5)
+            .accessibilityLabel(local == .downloaded ? String(localized: "Downloaded") : String(localized: "Downloading"))
         }
     }
 
@@ -59,21 +71,88 @@ struct DownloadButton: View {
     var frame: CGFloat = 48
     var tint: Color?
     @Environment(DownloadStore.self) private var downloads
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(Router.self) private var router
     @Environment(\.accent) private var accent
     @State private var confirm = false
 
+    private struct Split {
+        var catalog: [Track] = []
+        var local: [Track] = []
+        var count: Int { catalog.filter(\.playable).count + local.count }
+    }
+
+    private func split(_ tracks: [Track]) -> Split {
+        var out = Split()
+        for track in tracks {
+            if desktop.isLocalFile(track) {
+                if let actual = desktop.actualTrack(for: track) { out.local.append(actual) }
+            } else {
+                out.catalog.append(track)
+            }
+        }
+        return out
+    }
+
+    private func combinedStatus(_ parts: Split) -> CollectionDownload {
+        let catalogTracks = parts.catalog.filter(\.playable)
+        let catalogStatus = downloads.status(catalogTracks)
+        var localDone = 0
+        var localDownloading = 0
+        var localPending = 0
+        for track in parts.local {
+            switch desktop.downloadStatus[track.id] {
+            case .some(.downloaded): localDone += 1
+            case .some(.downloading): localDownloading += 1
+            case .none: localPending += 1
+            }
+        }
+        let total = catalogTracks.count + parts.local.count
+        guard total > 0 else { return .none }
+        let catalogDone: Int
+        let catalogFraction: Double
+        let catalogActive: Bool
+        switch catalogStatus {
+        case .none:
+            catalogDone = 0; catalogFraction = 0; catalogActive = false
+        case .partial(let n, _):
+            catalogDone = n; catalogFraction = 0; catalogActive = false
+        case .done:
+            catalogDone = catalogTracks.count; catalogFraction = 0; catalogActive = false
+        case .active(let f):
+            catalogDone = 0; catalogFraction = f; catalogActive = true
+        }
+        let localActive = localDownloading > 0 || (desktop.isDownloadingCollection && localPending > 0)
+        if catalogActive || localActive {
+            let catalogPart = catalogActive ? catalogFraction * Double(catalogTracks.count) : Double(catalogDone)
+            let fraction = (catalogPart + Double(localDone + localDownloading)) / Double(total)
+            return .active(min(1, max(0, fraction)))
+        }
+        let done = catalogDone + localDone
+        if done >= total { return .done }
+        return done > 0 ? .partial(done, total) : .none
+    }
+
     var body: some View {
-        let status = downloads.status(tracks)
+        let parts = split(tracks)
+        let status = combinedStatus(parts)
         let color = tint ?? accent
-        if tracks.contains(where: \.playable) {
+        if parts.count > 0 {
             Button {
                 switch status {
                 case .none, .partial:
-                    downloads.download(tracks)
-                    router.showToast(String(localized: "Downloading \(tracks.filter(\.playable).count) songs"))
+                    if !parts.catalog.isEmpty { downloads.download(parts.catalog) }
+                    let pendingLocal = parts.local.filter { desktop.downloadStatus[$0.id] == nil }
+                    if !pendingLocal.isEmpty {
+                        Task { await desktop.downloadCollection(pendingLocal) }
+                    }
+                    router.showToast(String(localized: "Downloading \(parts.count) songs"))
                 case .active:
-                    downloads.cancelOrRemove(tracks)
+                    let unfinished = parts.catalog.contains {
+                        let state = downloads.entry($0.id)?.state
+                        return state == .queued || state == .running
+                    }
+                    if unfinished { downloads.cancelOrRemove(parts.catalog) }
                 case .done:
                     confirm = true
                 }
@@ -98,9 +177,12 @@ struct DownloadButton: View {
             .accessibilityLabel(accessibility(status))
             .alert("Remove download?", isPresented: $confirm) {
                 Button("Cancel", role: .cancel) {}
-                Button("Export to Files") { router.export = ExportRequest(ids: tracks.filter { downloads.isDownloaded($0.id) }.map(\.id), folders: true) }
+                if parts.catalog.contains(where: { downloads.isDownloaded($0.id) }) {
+                    Button("Export to Files") { router.export = ExportRequest(ids: parts.catalog.filter { downloads.isDownloaded($0.id) }.map(\.id), folders: true) }
+                }
                 Button("Remove", role: .destructive) {
-                    downloads.remove(tracks.map(\.id))
+                    if !parts.catalog.isEmpty { downloads.remove(parts.catalog.map(\.id)) }
+                    desktop.removeDownloads(trackIds: parts.local.map(\.id))
                     router.showToast(String(localized: "Download removed"))
                 }
             } message: {

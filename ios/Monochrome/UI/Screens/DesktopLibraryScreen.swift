@@ -291,6 +291,17 @@ private struct DesktopTrackRow: View {
                 .mono(.bodySmall)
                 .foregroundStyle(Mono.muted)
                 .monospacedDigit()
+            Button {
+                guard let portable = desktop.playlistTrack(from: track) else { return }
+                router.addToPlaylist = [portable]
+            } label: {
+                Image(systemName: "text.badge.plus")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Mono.muted)
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(PressStyle(scale: 0.88))
+            .accessibilityLabel("Add to playlist")
             downloadButton
         }
         .padding(.horizontal, 20)
@@ -337,6 +348,7 @@ private struct DesktopAlbumSheet: View {
     let tracks: [Track]
     @Environment(PlayerEngine.self) private var player
     @Environment(DesktopLibraryStore.self) private var desktop
+    @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
 
     private var isDownloading: Bool {
@@ -401,6 +413,15 @@ private struct DesktopAlbumSheet: View {
                         ) {
                             guard !isDownloading, !allDownloaded else { return }
                             Task { await desktop.downloadAlbum(tracks) }
+                        }
+                        PillButton(title: String(localized: "Add album to playlist"), icon: "text.badge.plus") {
+                            let list = desktop.playlistTracks(from: tracks)
+                            guard !list.isEmpty else { return }
+                            dismiss()
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(450))
+                                router.addToPlaylist = list
+                            }
                         }
                     }
                     .padding(.horizontal, 20)
@@ -469,5 +490,147 @@ private struct DownloadCollectionButton: View {
         .buttonStyle(PressStyle())
         .disabled(busy || done)
         .accessibilityLabel(title)
+    }
+}
+
+struct LocalTrackPickerSheet: View {
+    let playlist: UserPlaylist
+    @Environment(DesktopLibraryStore.self) private var desktop
+    @Environment(LibraryStore.self) private var library
+    @Environment(Router.self) private var router
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var selected = Set<String>()
+    @State private var adding = false
+
+    private var existing: Set<String> {
+        Set(playlist.tracks.compactMap { desktop.playlistTrack(from: $0.track)?.id.lowercased() })
+    }
+
+    private var available: [Track] {
+        let taken = existing
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return desktop.tracks.filter { track in
+            guard let id = desktop.playlistTrack(from: track)?.id.lowercased(), !taken.contains(id) else { return false }
+            guard !q.isEmpty else { return true }
+            return track.title.lowercased().contains(q)
+                || track.artistLine.lowercased().contains(q)
+                || (track.albumTitle ?? "").lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        let items = available
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Mono.muted)
+                    TextField("", text: $query, prompt: Text("Search local files").foregroundStyle(Mono.faint))
+                        .font(ThemeLook.fixed(size: 15))
+                        .foregroundStyle(Mono.text)
+                        .tint(Mono.text)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .submitLabel(.search)
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 15)).foregroundStyle(Mono.faint)
+                        }
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .glassField()
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                if items.isEmpty {
+                    MessageState(
+                        icon: "desktopcomputer",
+                        title: String(localized: "No local files to add"),
+                        message: desktop.tracks.isEmpty
+                            ? String(localized: "Connect to Monochrome Desktop in Local Files first.")
+                            : String(localized: "Every matching local file is already in this playlist.")
+                    )
+                    .padding(.top, 32)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(items) { track in
+                                Button {
+                                    toggle(track.id)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Artwork(url: track.cover, radius: 4, pixels: 132).frame(width: 44, height: 44)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(track.title).mono(.titleMedium).foregroundStyle(Mono.text).lineLimit(1)
+                                            Text(subtitle(track)).mono(.bodySmall).foregroundStyle(Mono.muted).lineLimit(1)
+                                        }
+                                        Spacer(minLength: 8)
+                                        Image(systemName: selected.contains(track.id) ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 20))
+                                            .foregroundStyle(selected.contains(track.id) ? Mono.text : Mono.faint)
+                                    }
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 8)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(RowPressStyle())
+                            }
+                        }
+                        .padding(.bottom, 12)
+                    }
+                }
+            }
+            .background(Mono.black)
+            .navigationTitle(String(localized: "Add Local Files"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(String(localized: "Cancel")) { dismiss() }.foregroundStyle(Mono.muted)
+                }
+                .solidWithoutGlass()
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(addTitle) { add() }
+                        .foregroundStyle(selected.isEmpty ? Mono.faint : Mono.text)
+                        .disabled(selected.isEmpty || adding)
+                        .fontWeight(.semibold)
+                }
+                .solidWithoutGlass()
+            }
+            .sheetBarBackground()
+        }
+        .presentationDetents([.large])
+        .sheetChrome()
+    }
+
+    private var addTitle: String {
+        selected.isEmpty ? String(localized: "Add") : String(localized: "Add (\(selected.count))")
+    }
+
+    private func subtitle(_ track: Track) -> String {
+        [track.artistLine, track.albumTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func toggle(_ id: String) {
+        if selected.contains(id) {
+            selected.remove(id)
+        } else {
+            selected.insert(id)
+        }
+    }
+
+    private func add() {
+        guard !adding else { return }
+        adding = true
+        let chosen = desktop.tracks.filter { selected.contains($0.id) }
+        let portable = desktop.playlistTracks(from: chosen)
+        let added = library.addTracks(playlist.id, portable)
+        router.showToast(added == 0 ? String(localized: "Already in \(playlist.name)") : String(localized: "Added \(added) songs to \(playlist.name)"))
+        adding = false
+        dismiss()
     }
 }

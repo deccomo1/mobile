@@ -5,6 +5,7 @@ import UIKit
 struct DesktopLibraryPayload: Codable, Sendable {
     struct TrackItem: Codable, Sendable {
         var id: String
+        var localPath: String?
         var title: String
         var artists: [String]
         var album: String
@@ -39,6 +40,16 @@ struct DesktopLibraryPayload: Codable, Sendable {
 
 typealias DesktopStreamSource = (url: URL, format: String, lossless: Bool)
 
+/// Must match the desktop sync server's `fnv1a_hex` of the folder-relative path.
+private func desktopTrackId(forLocalPath path: String) -> String {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for byte in path.utf8 {
+        hash ^= UInt64(byte)
+        hash = hash &* 0x0000_0100_0000_01b3
+    }
+    return "desktop-" + String(format: "%016llx", hash)
+}
+
 final class DesktopStreams: @unchecked Sendable {
     static let shared = DesktopStreams()
 
@@ -51,16 +62,26 @@ final class DesktopStreams: @unchecked Sendable {
     private let lock = NSLock()
     private var remote: [String: Entry] = [:]
     private var local: [String: Entry] = [:]
+    /// Maps playlist local-file IDs (`local-<path>`, lowercased) to desktop track IDs.
+    private var aliases: [String: String] = [:]
+
+    private func resolvedId(_ trackId: String) -> String {
+        if local[trackId] != nil || remote[trackId] != nil { return trackId }
+        if let mapped = aliases[trackId.lowercased()] { return mapped }
+        guard trackId.lowercased().hasPrefix("local-") else { return trackId }
+        return desktopTrackId(forLocalPath: String(trackId.dropFirst("local-".count)))
+    }
 
     private static func entry(_ source: DesktopStreamSource) -> Entry {
         Entry(url: source.url, format: source.format, lossless: source.lossless)
     }
 
-    func replace(remote nextRemote: [String: DesktopStreamSource], local nextLocal: [String: DesktopStreamSource]) {
+    func replace(remote nextRemote: [String: DesktopStreamSource], local nextLocal: [String: DesktopStreamSource], aliases nextAliases: [String: String] = [:]) {
         lock.lock()
         defer { lock.unlock() }
         remote = nextRemote.mapValues(Self.entry)
         local = nextLocal.mapValues(Self.entry)
+        aliases = nextAliases
     }
 
     func setLocal(trackId: String, url: URL, format: String, lossless: Bool) {
@@ -85,25 +106,28 @@ final class DesktopStreams: @unchecked Sendable {
         lock.lock()
         remote.removeAll()
         local.removeAll()
+        aliases.removeAll()
         lock.unlock()
     }
 
     func isDesktop(_ trackId: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return local[trackId] != nil || remote[trackId] != nil
+        let id = resolvedId(trackId)
+        return local[id] != nil || remote[id] != nil
     }
 
     func isLocal(_ trackId: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return local[trackId] != nil
+        return local[resolvedId(trackId)] != nil
     }
 
     func streamInfo(trackId: String, quality: StreamQuality) -> StreamInfo? {
         lock.lock()
         defer { lock.unlock() }
-        guard let entry = local[trackId] ?? remote[trackId] else { return nil }
+        let id = resolvedId(trackId)
+        guard let entry = local[id] ?? remote[id] else { return nil }
         return StreamInfo(
             url: entry.url,
             format: entry.format,
@@ -163,6 +187,11 @@ final class DesktopLibraryStore {
     private(set) var lastAddress = ""
     private(set) var lastToken = ""
     private(set) var downloadStatus: [String: DesktopDownloadStatus] = [:]
+    private(set) var tracksById: [String: Track] = [:]
+    /// Desktop tracks keyed by lowercased `local-<relative path>`, the id used in playlists.
+    private(set) var tracksByLocalId: [String: Track] = [:]
+    /// Portable playlist ID (`local-<relative path>`) for each desktop track ID.
+    private(set) var portableIdsByTrackId: [String: String] = [:]
     private var collectionDownloads = 0
 
     @ObservationIgnored private let defaults = UserDefaults.standard
@@ -170,6 +199,7 @@ final class DesktopLibraryStore {
     @ObservationIgnored private var token = ""
     @ObservationIgnored private var formats: [String: (format: String, lossless: Bool)] = [:]
     @ObservationIgnored private var remoteStreams: [String: DesktopStreamSource] = [:]
+    @ObservationIgnored private var streamAliases: [String: String] = [:]
     private let urlKey = "desktopLibraryURL"
     private let tokenKey = "desktopLibraryToken"
 
@@ -202,6 +232,114 @@ final class DesktopLibraryStore {
 
     func isDownloading(_ trackId: String) -> Bool {
         downloadStatus[trackId] == .downloading
+    }
+
+    // MARK: Shared local files in playlists
+
+    /// True for tracks that come from the shared desktop folder, including
+    /// playlist entries that reference a local file by its `local-<path>` id.
+    func isLocalFile(_ track: Track) -> Bool {
+        track.id.lowercased().hasPrefix("local-") || tracksById[track.id] != nil
+    }
+
+    /// The phone's shared-desktop track for a playlist entry or desktop track id.
+    func desktopTrack(for id: String) -> Track? {
+        if let track = tracksById[id] { return track }
+        guard id.lowercased().hasPrefix("local-") else { return nil }
+        if let track = tracksByLocalId[id.lowercased()] { return track }
+        // Cached libraries from older desktop builds lack localPath; the desktop
+        // sync server derives its track ids from the same FNV-1a hash of the path.
+        let path = String(id.dropFirst("local-".count))
+        return tracksById[desktopTrackId(forLocalPath: path)]
+    }
+
+    func actualTrack(for track: Track) -> Track? {
+        desktopTrack(for: track.id)
+    }
+
+    /// Re-attaches live metadata, artwork and availability from the phone's copy
+    /// while keeping the playlist's `local-<path>` id so playlist edits still match.
+    func hydrate(_ track: Track) -> Track {
+        if track.id.lowercased().hasPrefix("local-"), let match = desktopTrack(for: track.id) {
+            var copy = match
+            copy.id = track.id
+            return copy
+        }
+        return tracksById[track.id] ?? track
+    }
+
+    func hydratedTracks(_ tracks: [Track]) -> [Track] {
+        tracks.map { hydrate($0) }
+    }
+
+    /// Portable `local-<path>` form stored in playlists and synced to desktop.
+    func playlistTrack(from track: Track) -> Track? {
+        let localId: String
+        if track.id.lowercased().hasPrefix("local-") {
+            localId = track.id
+        } else if let mapped = portableIdsByTrackId[track.id] {
+            localId = mapped
+        } else {
+            return nil
+        }
+        var copy = track
+        copy.id = localId
+        copy.artwork = nil
+        copy.albumId = nil
+        copy.isrc = nil
+        copy.releaseDate = nil
+        copy.explicit = false
+        copy.playable = true
+        return copy
+    }
+
+    func playlistTracks(from tracks: [Track]) -> [Track] {
+        tracks.compactMap { playlistTrack(from: $0) }
+    }
+
+    /// Artwork for a playlist cover, filling in covers for local-file entries.
+    func playlistImages(_ playlist: UserPlaylist) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for saved in playlist.tracks {
+            let track = hydrate(saved.track)
+            if let art = track.artwork, !art.isEmpty, seen.insert(art).inserted {
+                out.append(art)
+                if out.count == 4 { break }
+            }
+        }
+        return out.isEmpty ? playlist.images : out
+    }
+
+    func playlistCover(_ playlist: UserPlaylist) -> String? {
+        playlist.cover ?? playlistImages(playlist).first
+    }
+
+    // MARK: Local-file downloads for playlist tracks
+
+    func downloadStatus(for track: Track) -> DesktopDownloadStatus? {
+        guard let actual = actualTrack(for: track) else { return nil }
+        return downloadStatus[actual.id]
+    }
+
+    func downloadStatus(forTrackId trackId: String) -> DesktopDownloadStatus? {
+        if let status = downloadStatus[trackId] { return status }
+        guard let actual = desktopTrack(for: trackId) else { return nil }
+        return downloadStatus[actual.id]
+    }
+
+    func downloadLocal(_ track: Track) async {
+        guard let actual = actualTrack(for: track) else { return }
+        await download(track: actual)
+    }
+
+    func removeLocalDownload(_ track: Track) {
+        guard let actual = actualTrack(for: track) else { return }
+        removeDownload(trackId: actual.id)
+    }
+
+    func removeDownloads(trackIds: [String]) {
+        for id in Set(trackIds) { removeDownload(trackId: id) }
     }
 
     static func normalize(_ input: String) -> URL? {
@@ -342,7 +480,11 @@ final class DesktopLibraryStore {
         lastToken = ""
         formats = [:]
         remoteStreams = [:]
+        streamAliases = [:]
         downloadStatus = [:]
+        tracksById = [:]
+        tracksByLocalId = [:]
+        portableIdsByTrackId = [:]
         DesktopStreams.shared.clear()
         try? FileManager.default.removeItem(at: Self.cacheURL())
     }
@@ -463,6 +605,10 @@ final class DesktopLibraryStore {
         var nextFormats: [String: (format: String, lossless: Bool)] = [:]
         var streams: [String: DesktopStreamSource] = [:]
         var mappedTracks: [Track] = []
+        var nextById: [String: Track] = [:]
+        var nextByLocalId: [String: Track] = [:]
+        var nextPortable: [String: String] = [:]
+        var nextAliases: [String: String] = [:]
         for item in payload.tracks {
             guard let streamURL = Self.endpoint(base: base, path: item.streamUrl, token: token) else { continue }
             let artists = (item.artists.isEmpty ? [String(localized: "Unknown artist")] : item.artists)
@@ -473,7 +619,7 @@ final class DesktopLibraryStore {
                 }
                 return albumCover[item.albumId]
             }()
-            mappedTracks.append(Track(
+            let track = Track(
                 id: item.id,
                 title: item.title,
                 artists: artists,
@@ -487,7 +633,16 @@ final class DesktopLibraryStore {
                 playable: true,
                 isrc: item.isrc,
                 releaseDate: item.releaseDate
-            ))
+            )
+            mappedTracks.append(track)
+            nextById[item.id] = track
+            if let path = item.localPath, !path.isEmpty {
+                let portableId = "local-\(path)"
+                let key = portableId.lowercased()
+                nextPortable[item.id] = portableId
+                nextByLocalId[key] = track
+                nextAliases[key] = item.id
+            }
             streams[item.id] = (url: streamURL, format: item.format, lossless: item.lossless)
             nextFormats[item.id] = (format: item.format, lossless: item.lossless)
         }
@@ -515,6 +670,10 @@ final class DesktopLibraryStore {
 
         formats = nextFormats
         remoteStreams = streams
+        streamAliases = nextAliases
+        tracksById = nextById
+        tracksByLocalId = nextByLocalId
+        portableIdsByTrackId = nextPortable
         name = payload.name
         tracks = mappedTracks
         albums = mappedAlbums
@@ -541,6 +700,6 @@ final class DesktopLibraryStore {
             nextStatus[trackId] = .downloading
         }
         downloadStatus = nextStatus
-        DesktopStreams.shared.replace(remote: remoteStreams, local: local)
+        DesktopStreams.shared.replace(remote: remoteStreams, local: local, aliases: streamAliases)
     }
 }

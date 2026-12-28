@@ -6,6 +6,7 @@ struct PlaylistTracks: View {
     var exportable = false
     @Environment(AppModel.self) private var model
     @Environment(LibraryStore.self) private var library
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(PlayerEngine.self) private var player
     @Environment(Router.self) private var router
     @State private var sort: PlaylistSort = .custom
@@ -19,12 +20,13 @@ struct PlaylistTracks: View {
     var body: some View {
         let saved = playlist.tracks
         let idx = (order ?? Array(saved.indices)).filter { $0 < saved.count }
-        let tracks = idx.map { saved[$0].track }
+        let display = desktop.hydratedTracks(saved.map(\.track))
+        let tracks = idx.map { display[$0] }
         controls(saved.isEmpty)
         ForEach(Array(idx.enumerated()), id: \.element) { pos, i in
             if editable {
                 HStack(spacing: 0) {
-                    TrackRow(track: saved[i].track) { player.play(tracks, start: pos, from: playlist.name) }
+                    TrackRow(track: display[i]) { player.play(tracks, start: pos, from: playlist.name) }
                     .environment(\.playlistSlot, editable ? PlaylistSlot(id: playlist.id, index: i) : nil)
                     AddedBy(playlist: playlist, trackId: saved[i].track.id)
                     IconButton(icon: "minus.circle", size: 18, color: Mono.muted, frame: 40) { remove(i) }
@@ -32,7 +34,7 @@ struct PlaylistTracks: View {
                         .padding(.trailing, 6)
                 }
             } else {
-                TrackRow(track: saved[i].track) { player.play(tracks, start: pos, from: playlist.name) }
+                TrackRow(track: display[i]) { player.play(tracks, start: pos, from: playlist.name) }
                     .environment(\.playlistSlot, editable ? PlaylistSlot(id: playlist.id, index: i) : nil)
             }
         }
@@ -160,8 +162,14 @@ struct PlaylistTracks: View {
     private func loadSuggestions() async {
         loading = true
         if refresh > 0 { suggestions = [] }
-        let seeds = playlist.tracks.map(\.track)
-        let exclude = Set(seeds.map(\.id))
+        let hydrated = desktop.hydratedTracks(playlist.tracks.map(\.track))
+        let seeds = hydrated.filter { !desktop.isLocalFile($0) }
+        let exclude = Set(hydrated.map(\.id))
+        guard !seeds.isEmpty else {
+            suggestions = []
+            loading = false
+            return
+        }
         let found = await model.data.similar(to: Array(seeds.shuffled().prefix(10)), excluding: exclude, limit: 20)
         guard !Task.isCancelled else { return }
         suggestions = found.filter { !exclude.contains($0.id) }

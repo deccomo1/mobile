@@ -62,6 +62,7 @@ struct SelectionMark: View {
 struct SelectionBar: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(LibraryStore.self) private var library
+    @Environment(DesktopLibraryStore.self) private var desktop
     @Environment(DownloadStore.self) private var downloads
     @Environment(Router.self) private var router
     private var selection: TrackSelection { .shared }
@@ -90,8 +91,13 @@ struct SelectionBar: View {
                         router.addToPlaylist = tracks
                     }
                     item("arrow.down.circle", "Download") {
-                        downloads.download(tracks)
-                        router.showToast(String(localized: "Downloading \(tracks.count) tracks"))
+                        let catalog = tracks.filter { !desktop.isLocalFile($0) && $0.playable }
+                        var seen = Set<String>()
+                        let local = tracks.compactMap { desktop.isLocalFile($0) ? desktop.actualTrack(for: $0) : nil }
+                            .filter { desktop.downloadStatus[$0.id] == nil && seen.insert($0.id).inserted }
+                        if !catalog.isEmpty { downloads.download(catalog) }
+                        if !local.isEmpty { Task { await desktop.downloadCollection(local) } }
+                        router.showToast(String(localized: "Downloading \(catalog.count + local.count) tracks"))
                     }
                     item(allLiked(tracks) ? "heart.fill" : "heart", allLiked(tracks) ? "Unlike" : "Like") {
                         let unlike = allLiked(tracks)
