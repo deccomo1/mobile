@@ -24,7 +24,11 @@ jobs:
           workspaces: core
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp
+          PREFIX=/tmp/xcodegen-install /tmp/xcodegen/install.sh
+          echo "/tmp/xcodegen-install/bin" >> "$GITHUB_PATH"
 
       - name: Build core
         run: core/build-ios.sh
