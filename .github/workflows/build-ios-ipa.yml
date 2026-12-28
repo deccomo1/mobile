@@ -30,8 +30,31 @@ jobs:
           PREFIX=/tmp/xcodegen-install /tmp/xcodegen/install.sh
           echo "/tmp/xcodegen-install/bin" >> "$GITHUB_PATH"
 
-      - name: Build core
-        run: core/build-ios.sh
+      - name: Build core (device)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          CORE="$GITHUB_WORKSPACE/core"
+          export RUSTFLAGS="--remap-path-prefix=$HOME=/h --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME/.rustup=/rustup --remap-path-prefix=$CORE=/core"
+          export CFLAGS="-ffile-prefix-map=$HOME=/h" CXXFLAGS="-ffile-prefix-map=$HOME=/h"
+          export IPHONEOS_DEPLOYMENT_TARGET=17.0
+          PKG="$CORE/apple"
+          BUILD="$CORE/target/apple"
+          cd "$CORE"
+          cargo build --release -p mono_core --target aarch64-apple-ios
+          cargo build -p mono_core
+          mkdir -p "$BUILD/headers" "$PKG/Sources/MonochromeCore"
+          cargo run -q -p uniffi-bindgen -- generate --library target/debug/libmono_core.dylib --language swift --out-dir "$BUILD/gen"
+          cp "$BUILD/gen/MonoCoreFFI.h" "$BUILD/headers/"
+          cp "$BUILD/gen/MonoCoreFFI.modulemap" "$BUILD/headers/module.modulemap"
+          cp "$BUILD/gen/MonochromeCore.swift" "$PKG/Sources/MonochromeCore/"
+          rm -rf "$PKG/MonoCoreFFI.xcframework"
+          xcodebuild -create-xcframework \
+            -library target/aarch64-apple-ios/release/libmono_core.a -headers "$BUILD/headers" \
+            -output "$PKG/MonoCoreFFI.xcframework"
+
+      - name: Install Metal toolchain
+        run: sudo xcodebuild -downloadComponent MetalToolchain
 
       - name: Archive
         working-directory: ios
