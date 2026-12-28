@@ -186,6 +186,7 @@ final class CoreData: MonoData, @unchecked Sendable {
     }
 
     func resolveStream(trackId: String, quality: StreamQuality) async throws -> StreamInfo {
+        if let info = DesktopStreams.shared.streamInfo(trackId: trackId, quality: quality) { return info }
         let param = qualityInfo(quality: .init(quality)).param
         let info = try await mapped { try await self.core.streams().resolve(trackId: trackId, quality: param) }
         guard let s = StreamInfo(info) else { throw MonoError.unavailable }
@@ -193,6 +194,7 @@ final class CoreData: MonoData, @unchecked Sendable {
     }
 
     func probe(_ stream: StreamInfo, trackId: String) async -> AudioProbe? {
+        if DesktopStreams.shared.isDesktop(trackId) { return nil }
         let streams = core.streams()
         let param = qualityInfo(quality: .init(stream.quality)).param
         if let saved = streams.saved(trackId: trackId, quality: param) { return AudioProbe(saved) }
@@ -202,10 +204,14 @@ final class CoreData: MonoData, @unchecked Sendable {
     }
 
     func reportStream(trackId: String, ok: Bool) {
+        if DesktopStreams.shared.isDesktop(trackId) { return }
         core.streams().report(trackId: trackId, ok: ok)
     }
 
-    func canChooseSource(trackId: String) -> Bool { core.streams().canChooseSource(trackId: trackId) }
+    func canChooseSource(trackId: String) -> Bool {
+        if DesktopStreams.shared.isDesktop(trackId) { return false }
+        return core.streams().canChooseSource(trackId: trackId)
+    }
 
     func sourceChoice(trackId: String) -> SourceChoice { SourceChoice(core.streams().sourceChoice(trackId: trackId)) }
 

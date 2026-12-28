@@ -39,12 +39,19 @@
 		<string>sidestore</string>
 		<string>feather</string>
 	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_googlecast._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Monochrome looks for Chromecasts on your Wi-Fi so you can play music on them.</string>
+	<string>Monochrome uses your local network to find Chromecasts and sync local files from Monochrome Desktop.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -1,0 +1,349 @@
+import Foundation
+import Observation
+
+struct DesktopLibraryPayload: Codable, Sendable {
+    struct TrackItem: Codable, Sendable {
+        var id: String
+        var title: String
+        var artists: [String]
+        var album: String
+        var albumArtist: String
+        var albumId: String
+        var trackNumber: Int
+        var discNumber: Int
+        var durationMs: Int64
+        var format: String
+        var lossless: Bool
+        var releaseDate: String?
+        var isrc: String?
+        var streamUrl: String
+        var coverUrl: String?
+    }
+
+    struct AlbumItem: Codable, Sendable {
+        var id: String
+        var title: String
+        var artist: String
+        var releaseDate: String?
+        var trackIds: [String]
+        var coverUrl: String?
+    }
+
+    var version: Int
+    var name: String
+    var generatedAt: Int64
+    var tracks: [TrackItem]
+    var albums: [AlbumItem]
+}
+
+final class DesktopStreams: @unchecked Sendable {
+    static let shared = DesktopStreams()
+
+    private struct Entry {
+        let url: URL
+        let format: String
+        let lossless: Bool
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+
+    func replace(_ next: [String: (url: URL, format: String, lossless: Bool)]) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries = next.mapValues { Entry(url: $0.url, format: $0.format, lossless: $0.lossless) }
+    }
+
+    func clear() {
+        lock.lock()
+        entries.removeAll()
+        lock.unlock()
+    }
+
+    func isDesktop(_ trackId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[trackId] != nil
+    }
+
+    func streamInfo(trackId: String, quality: StreamQuality) -> StreamInfo? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[trackId] else { return nil }
+        return StreamInfo(
+            url: entry.url,
+            format: entry.format,
+            source: "Local Files",
+            lossless: entry.lossless,
+            bitrate: nil,
+            quality: quality,
+            excluded: 0,
+            choice: nil,
+            resolvedAt: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+    }
+}
+
+enum DesktopLibraryError: LocalizedError {
+    case badAddress
+    case missingCode
+    case unauthorized
+    case notReady
+    case server(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .badAddress:
+            String(localized: "Enter a valid desktop address, like http://192.168.1.20:48321")
+        case .missingCode:
+            String(localized: "Enter the pairing code shown in Monochrome Desktop.")
+        case .unauthorized:
+            String(localized: "Pairing code is incorrect. Check Monochrome Desktop → Library → Local Files.")
+        case .notReady:
+            String(localized: "Monochrome Desktop is still scanning the shared folder. Try again in a moment.")
+        case .server(let code):
+            String(localized: "Desktop returned an error (\(code)).")
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class DesktopLibraryStore {
+    private(set) var configured = false
+    private(set) var loading = false
+    private(set) var loaded = false
+    private(set) var name = ""
+    private(set) var tracks: [Track] = []
+    private(set) var albums: [Album] = []
+    private(set) var albumTracks: [String: [Track]] = [:]
+    private(set) var error: String?
+    private(set) var lastAddress = ""
+    private(set) var lastToken = ""
+
+    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private var baseURL: URL?
+    @ObservationIgnored private var token = ""
+    private let urlKey = "desktopLibraryURL"
+    private let tokenKey = "desktopLibraryToken"
+
+    init() {
+        let savedURL = defaults.string(forKey: urlKey) ?? ""
+        let savedToken = defaults.string(forKey: tokenKey) ?? ""
+        lastAddress = savedURL
+        lastToken = savedToken
+        guard let url = Self.normalize(savedURL), !savedToken.isEmpty else { return }
+        baseURL = url
+        token = savedToken
+        configured = true
+        if let payload = Self.readCache() {
+            apply(payload, base: url, token: savedToken, persist: false)
+        }
+    }
+
+    static func normalize(_ input: String) -> URL? {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if !text.contains("://") { text = "http://\(text)" }
+        guard var components = URLComponents(string: text),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              components.host != nil else { return nil }
+        let trimmedPath = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        components.path = trimmedPath.isEmpty ? "" : "/\(trimmedPath)"
+        components.query = nil
+        components.fragment = nil
+        return components.url
+    }
+
+    static func endpoint(base: URL, path: String, token: String?) -> URL? {
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        let prefix = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let suffix = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let joined = [prefix, suffix].filter { !$0.isEmpty }.joined(separator: "/")
+        components.path = "/\(joined)"
+        if let token { components.queryItems = [URLQueryItem(name: "token", value: token)] }
+        return components.url
+    }
+
+    private static func cacheURL() -> URL {
+        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("desktop-library.json")
+    }
+
+    private static func readCache() -> DesktopLibraryPayload? {
+        guard let data = try? Data(contentsOf: cacheURL()) else { return nil }
+        return try? JSONDecoder().decode(DesktopLibraryPayload.self, from: data)
+    }
+
+    private static func message(for error: Error) -> String {
+        if let localized = error as? LocalizedError, let description = localized.errorDescription {
+            return description
+        }
+        if error is URLError {
+            return String(localized: "Couldn't reach Monochrome Desktop. Make sure it's open on the same Wi-Fi network and sharing is on.")
+        }
+        if error is DecodingError {
+            return String(localized: "Monochrome Desktop sent an unexpected response. Make sure both apps are up to date.")
+        }
+        return error.localizedDescription
+    }
+
+    func connect(address: String, code: String) async -> Bool {
+        guard let base = Self.normalize(address) else {
+            error = DesktopLibraryError.badAddress.localizedDescription
+            return false
+        }
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !trimmedCode.isEmpty else {
+            error = DesktopLibraryError.missingCode.localizedDescription
+            return false
+        }
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            let data = try await fetch(base: base, token: trimmedCode)
+            let payload = try JSONDecoder().decode(DesktopLibraryPayload.self, from: data)
+            let displayAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+            baseURL = base
+            token = trimmedCode
+            configured = true
+            lastAddress = displayAddress
+            lastToken = trimmedCode
+            defaults.set(displayAddress, forKey: urlKey)
+            defaults.set(trimmedCode, forKey: tokenKey)
+            apply(payload, base: base, token: trimmedCode, persist: true, raw: data)
+            return true
+        } catch {
+            self.error = Self.message(for: error)
+            return false
+        }
+    }
+
+    func refresh() async {
+        guard configured, let base = baseURL, !loading else { return }
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            let data = try await fetch(base: base, token: token)
+            let payload = try JSONDecoder().decode(DesktopLibraryPayload.self, from: data)
+            apply(payload, base: base, token: token, persist: true, raw: data)
+        } catch {
+            self.error = Self.message(for: error)
+            loaded = true
+        }
+    }
+
+    func refreshIfConfigured() async {
+        guard configured else { return }
+        await refresh()
+    }
+
+    func disconnect() {
+        defaults.removeObject(forKey: urlKey)
+        defaults.removeObject(forKey: tokenKey)
+        configured = false
+        baseURL = nil
+        token = ""
+        name = ""
+        tracks = []
+        albums = []
+        albumTracks = [:]
+        loaded = false
+        error = nil
+        lastAddress = ""
+        lastToken = ""
+        DesktopStreams.shared.clear()
+        try? FileManager.default.removeItem(at: Self.cacheURL())
+    }
+
+    private func fetch(base: URL, token: String) async throws -> Data {
+        guard let url = Self.endpoint(base: base, path: "api/library", token: nil) else {
+            throw DesktopLibraryError.badAddress
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
+        request.setValue(token, forHTTPHeaderField: "X-Monochrome-Token")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        switch http.statusCode {
+        case 200..<300: return data
+        case 401, 403: throw DesktopLibraryError.unauthorized
+        case 503: throw DesktopLibraryError.notReady
+        default: throw DesktopLibraryError.server(http.statusCode)
+        }
+    }
+
+    private func apply(_ payload: DesktopLibraryPayload, base: URL, token: String, persist: Bool, raw: Data? = nil) {
+        var albumCover: [String: String] = [:]
+        for album in payload.albums {
+            if let coverPath = album.coverUrl, let url = Self.endpoint(base: base, path: coverPath, token: token) {
+                albumCover[album.id] = url.absoluteString
+            }
+        }
+
+        var streams: [String: (url: URL, format: String, lossless: Bool)] = [:]
+        var mappedTracks: [Track] = []
+        for item in payload.tracks {
+            guard let streamURL = Self.endpoint(base: base, path: item.streamUrl, token: token) else { continue }
+            let artists = (item.artists.isEmpty ? [String(localized: "Unknown artist")] : item.artists)
+                .map { ArtistRef(id: "", name: $0) }
+            let artwork: String? = {
+                if let coverPath = item.coverUrl, let url = Self.endpoint(base: base, path: coverPath, token: token) {
+                    return url.absoluteString
+                }
+                return albumCover[item.albumId]
+            }()
+            mappedTracks.append(Track(
+                id: item.id,
+                title: item.title,
+                artists: artists,
+                albumId: item.albumId,
+                albumTitle: item.album,
+                artwork: artwork,
+                durationMs: item.durationMs,
+                explicit: false,
+                trackNumber: item.trackNumber > 0 ? item.trackNumber : nil,
+                discNumber: item.discNumber > 0 ? item.discNumber : nil,
+                playable: true,
+                isrc: item.isrc,
+                releaseDate: item.releaseDate
+            ))
+            streams[item.id] = (url: streamURL, format: item.format, lossless: item.lossless)
+        }
+
+        let byId = Dictionary(mappedTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var mappedAlbums: [Album] = []
+        var mappedAlbumTracks: [String: [Track]] = [:]
+        for album in payload.albums {
+            let list = album.trackIds.compactMap { byId[$0] }
+            guard !list.isEmpty else { continue }
+            let artist = album.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            mappedAlbums.append(Album(
+                id: album.id,
+                title: album.title,
+                artists: [ArtistRef(id: "", name: artist.isEmpty ? String(localized: "Unknown artist") : artist)],
+                artwork: albumCover[album.id],
+                releaseDate: album.releaseDate,
+                type: "ALBUM",
+                explicit: false,
+                label: nil,
+                trackCount: list.count
+            ))
+            mappedAlbumTracks[album.id] = list
+        }
+
+        name = payload.name
+        tracks = mappedTracks
+        albums = mappedAlbums
+        albumTracks = mappedAlbumTracks
+        loaded = true
+        DesktopStreams.shared.replace(streams)
+        if persist, let raw {
+            try? raw.write(to: Self.cacheURL(), options: .atomic)
+        }
+    }
+}

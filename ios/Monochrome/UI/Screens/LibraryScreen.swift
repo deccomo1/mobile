@@ -28,6 +28,7 @@ struct LibraryScreen: View {
                 ArtistsPage().tag(2)
                 PlaylistsPage().tag(3)
                 DownloadsPage().trackSelectable("downloads").tag(4)
+                DesktopLibraryPage().tag(5)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
         }
@@ -36,7 +37,7 @@ struct LibraryScreen: View {
     }
 
     private var libraryTabs: [LocalizedStringKey] {
-        ["Liked Tracks", "Albums", "Artists", "Playlists and Mixes", "Downloads"]
+        ["Liked Tracks", "Albums", "Artists", "Playlists and Mixes", "Downloads", "Local Files"]
     }
 
     private var tabRow: some View {

@@ -144,6 +144,7 @@ final class AppModel {
     let session: SessionStore
     let account: AccountStore
     let downloads: DownloadStore
+    let desktop: DesktopLibraryStore
     let player: PlayerEngine
     let router = Router()
     let devices: DeviceConnect
@@ -152,6 +153,7 @@ final class AppModel {
 
     init(data: MonoData) {
         self.data = data
+        desktop = DesktopLibraryStore()
         library = LibraryStore(data: data)
         home = HomeFeedStore(data: data)
         session = SessionStore(data: data)

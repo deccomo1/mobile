@@ -1,0 +1,313 @@
+import SwiftUI
+
+struct DesktopLibraryPage: View {
+    @Environment(DesktopLibraryStore.self) private var desktop
+    @Environment(PlayerEngine.self) private var player
+    @State private var address = ""
+    @State private var code = ""
+    @State private var selectedAlbum: Album?
+    @State private var connecting = false
+
+    var body: some View {
+        Group {
+            if desktop.configured {
+                connected
+            } else {
+                connectForm
+            }
+        }
+        .task {
+            if address.isEmpty { address = desktop.lastAddress }
+            if code.isEmpty { code = desktop.lastToken }
+            await desktop.refreshIfConfigured()
+        }
+    }
+
+    private var connectForm: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(Mono.text)
+                        .frame(width: 44, height: 44)
+                        .background(Mono.elevated, in: Circle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Local Files").mono(.titleLarge).foregroundStyle(Mono.text)
+                        Text("Sync from Monochrome Desktop").mono(.bodySmall).foregroundStyle(Mono.muted)
+                    }
+                }
+                Text("On your PC, open Monochrome Desktop → Library → Local Files and look under “Sync with Monochrome for iPhone”. Enter the address and pairing code below on the same Wi-Fi network.")
+                    .mono(.bodyMedium)
+                    .foregroundStyle(Mono.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                EditorField(label: String(localized: "Desktop address"), text: $address, keyboard: .URL)
+                EditorField(label: String(localized: "Pairing code"), text: $code, keyboard: .URL)
+                if let error = desktop.error {
+                    Text(error)
+                        .mono(.bodySmall)
+                        .foregroundStyle(Mono.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button {
+                        connect()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if connecting || desktop.loading {
+                                ProgressView().controlSize(.small).tint(Mono.onText)
+                            }
+                            Text(connecting ? String(localized: "Connecting…") : String(localized: "Connect"))
+                                .mono(.labelLarge)
+                        }
+                        .foregroundStyle(Mono.onText)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 11)
+                        .background(Mono.text, in: Capsule())
+                    }
+                    .buttonStyle(PressStyle())
+                    .disabled(connecting || desktop.loading)
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private var connected: some View {
+        let totalMs = desktop.tracks.reduce(Int64(0)) { $0 + $1.durationMs }
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(desktop.name.isEmpty ? String(localized: "Monochrome Desktop") : desktop.name)
+                            .mono(.titleLarge)
+                            .foregroundStyle(Mono.text)
+                        Text("\(desktop.albums.count) albums • \(desktop.tracks.count) songs • \(formatDuration(totalMs))")
+                            .mono(.bodySmall)
+                            .foregroundStyle(Mono.muted)
+                    }
+                    Spacer(minLength: 8)
+                    if desktop.loading {
+                        ProgressView().controlSize(.small).tint(Mono.muted)
+                    }
+                    Button {
+                        Task { await desktop.refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Mono.text)
+                            .frame(width: 38, height: 38)
+                            .background(Mono.elevated, in: Circle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .accessibilityLabel("Refresh local files")
+                    Button {
+                        desktop.disconnect()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Mono.muted)
+                            .frame(width: 38, height: 38)
+                            .background(Mono.elevated, in: Circle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .accessibilityLabel("Disconnect desktop")
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
+
+                if let error = desktop.error {
+                    Text(error)
+                        .mono(.bodySmall)
+                        .foregroundStyle(Mono.error)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if desktop.tracks.isEmpty {
+                    if desktop.loading {
+                        LoadingState()
+                    } else {
+                        MessageState(
+                            icon: "desktopcomputer",
+                            title: String(localized: "No local files yet"),
+                            message: String(localized: "Tap refresh to sync your shared folder from Monochrome Desktop.")
+                        )
+                        .padding(.top, 24)
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        Text("\(desktop.tracks.count) songs")
+                            .mono(.bodyMedium)
+                            .foregroundStyle(Mono.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
+                            player.play(desktop.tracks, shuffle: true, from: String(localized: "Local Files"))
+                        }
+                        PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
+                            player.play(desktop.tracks, from: String(localized: "Local Files"))
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+
+                    if !desktop.albums.isEmpty {
+                        SectionHeader(title: String(localized: "Albums"))
+                        AdaptiveCardGrid(minWidth: 150) { width in
+                            ForEach(desktop.albums) { album in
+                                Button {
+                                    selectedAlbum = album
+                                } label: {
+                                    MediaCard(artwork: album.cover, title: album.title, subtitle: album.artistLine, width: width)
+                                }
+                                .buttonStyle(PressStyle())
+                            }
+                        }
+                    }
+
+                    SectionHeader(title: String(localized: "Songs"))
+                    ForEach(Array(desktop.tracks.enumerated()), id: \.element.id) { index, track in
+                        DesktopTrackRow(track: track, index: nil) {
+                            player.play(desktop.tracks, start: index, from: String(localized: "Local Files"))
+                        }
+                    }
+                }
+                Color.clear.frame(height: 8)
+            }
+        }
+        .refreshable { await desktop.refresh() }
+        .sheet(item: $selectedAlbum) { album in
+            DesktopAlbumSheet(album: album, tracks: desktop.albumTracks[album.id] ?? [])
+        }
+    }
+
+    @MainActor
+    private func connect() {
+        guard !connecting else { return }
+        connecting = true
+        Task {
+            _ = await desktop.connect(address: address, code: code)
+            connecting = false
+        }
+    }
+}
+
+private struct DesktopTrackRow: View {
+    let track: Track
+    let index: Int?
+    let onTap: () -> Void
+    @Environment(PlayerEngine.self) private var player
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        let current = player.currentTrack?.id == track.id
+        HStack(spacing: 12) {
+            if let index {
+                ZStack {
+                    if current {
+                        EqualizerBars(playing: player.isPlaying, color: accent)
+                    } else {
+                        Text(verbatim: "\(index)")
+                            .mono(.bodyMedium)
+                            .foregroundStyle(Mono.muted)
+                            .monospacedDigit()
+                    }
+                }
+                .frame(width: 24)
+            } else {
+                Artwork(url: track.cover, radius: 4, pixels: 144)
+                    .frame(width: 48, height: 48)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.title)
+                    .mono(.titleMedium)
+                    .foregroundStyle(current ? accent : Mono.text)
+                    .lineLimit(1)
+                Text(track.artistLine)
+                    .mono(.bodySmall)
+                    .foregroundStyle(Mono.muted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Text(formatDuration(track.durationMs))
+                .mono(.bodySmall)
+                .foregroundStyle(Mono.muted)
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, ThemeLook.space(7))
+        .contentShape(Rectangle())
+        .onTapGesture { onTap() }
+    }
+}
+
+private struct DesktopAlbumSheet: View {
+    let album: Album
+    let tracks: [Track]
+    @Environment(PlayerEngine.self) private var player
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .bottom, spacing: 16) {
+                        Artwork(url: album.cover, radius: 8, pixels: 320)
+                            .frame(width: 128, height: 128)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(album.title)
+                                .mono(.titleLarge)
+                                .foregroundStyle(Mono.text)
+                                .lineLimit(3)
+                            Text(album.artistLine)
+                                .mono(.bodyMedium)
+                                .foregroundStyle(Mono.muted)
+                            Text("\(tracks.count) songs")
+                                .mono(.bodySmall)
+                                .foregroundStyle(Mono.muted)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(20)
+                    HStack(spacing: 10) {
+                        PillButton(title: String(localized: "Play"), icon: "play.fill", filled: true) {
+                            player.play(tracks, from: album.title)
+                        }
+                        PillButton(title: String(localized: "Shuffle"), icon: "shuffle") {
+                            player.play(tracks, shuffle: true, from: album.title)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                        DesktopTrackRow(track: track, index: track.trackNumber ?? index + 1) {
+                            player.play(tracks, start: index, from: album.title)
+                        }
+                    }
+                    Color.clear.frame(height: 12)
+                }
+            }
+            .background(Mono.black)
+            .navigationTitle(album.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark").foregroundStyle(Mono.text)
+                    }
+                }
+                .solidWithoutGlass()
+            }
+            .sheetBarBackground()
+        }
+        .presentationDetents([.large])
+        .sheetChrome()
+    }
+}
