@@ -21,7 +21,9 @@ final class CoreData: MonoData, @unchecked Sendable {
             return NetResponse(status: Int(r.status), contentType: r.contentType, contentRange: r.contentRange, contentLength: r.contentLength.map(Int64.init), body: r.body)
         }
         let saved = core.downloads()
-        ImagePipeline.offlineCopy.withLock { $0 = { saved.artworkPath(url: $0) } }
+        ImagePipeline.offlineCopy.withLock { copy in
+            copy = { url in saved.artworkPath(url: url) ?? DesktopCoverCache.shared.path(for: url) }
+        }
         if let probe = URL(string: core.apiRoot() + "/") {
             Task.detached(priority: .utility) { await Net.probe(probe) }
         }
