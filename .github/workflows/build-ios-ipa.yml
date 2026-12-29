@@ -27,7 +27,7 @@ jobs:
             core/target
             ~/.cargo/registry
             ~/.cargo/git
-          key: mobile-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.lock') }}
+          key: mobile-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/src/**/*.rs') }}
 
       - name: Install XcodeGen
         run: |
@@ -47,7 +47,11 @@ jobs:
           PKG="$CORE/apple"
           BUILD="$CORE/target/apple"
           cd "$CORE"
-          cargo build --release -p mono_core --target aarch64-apple-ios
+          # Full LTO of mono_core is very slow on the Intel runner; skip it for CI builds.
+          cargo build --release -p mono_core --target aarch64-apple-ios \
+            --config 'profile.release.lto=false' \
+            --config 'profile.release.codegen-units=16' \
+            --config 'profile.release.opt-level=2'
           cargo build -p mono_core
           mkdir -p "$BUILD/headers" "$PKG/Sources/MonochromeCore"
           cargo run -q -p uniffi-bindgen -- generate --library target/debug/libmono_core.dylib --language swift --out-dir "$BUILD/gen"
@@ -97,4 +101,4 @@ jobs:
             core/target
             ~/.cargo/registry
             ~/.cargo/git
-          key: mobile-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.lock') }}
+          key: mobile-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/src/**/*.rs') }}
