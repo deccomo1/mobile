@@ -12,10 +12,15 @@ struct ExtractedAccent: ViewModifier {
     @Binding var accent: Color
 
     func body(content: Content) -> some View {
+        let appearance = Appearance.shared
+        let key = "\(url ?? "")|\(appearance.dynamicColors)|\(appearance.theme)|\(appearance.colors.accent.hexString)"
         content
             .environment(\.accent, accent)
-            .task(id: url) {
-                if let hit = AccentExtractor.cached(url) { accent = hit; return }
+            .task(id: key) {
+                if let hit = AccentExtractor.cached(url) {
+                    withAnimation(.easeOut(duration: 0.4)) { accent = hit }
+                    return
+                }
                 let c = await AccentExtractor.accent(for: url)
                 withAnimation(.easeOut(duration: 0.4)) { accent = c }
             }

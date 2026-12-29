@@ -20,6 +20,12 @@ struct AnimatedBackdrop: View {
                     .opacity(cover == nil ? 0 : 1)
                     .animation(.easeInOut(duration: 1.1), value: cover == nil)
             }
+            LinearGradient(
+                colors: [accent.opacity(0.42), accent.opacity(0.12), .clear],
+                startPoint: .top,
+                endPoint: .center
+            )
+            .allowsHitTesting(false)
             LinearGradient(stops: [
                 .init(color: .black.opacity(0.3), location: 0),
                 .init(color: .black.opacity(0.4), location: 0.5),

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SeekBar: View {
     @Environment(PlayerEngine.self) private var player
+    @Environment(\.accent) private var accent
     @State private var dragFraction: Double?
 
     var body: some View {
@@ -39,8 +40,8 @@ struct SeekBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.18)).frame(height: h)
                 Capsule().fill(.white.opacity(0.28)).frame(width: w * buffered, height: h)
-                Capsule().fill(.white).frame(width: max(h, w * fraction), height: h)
-                Circle().fill(.white).frame(width: thumb, height: thumb)
+                Capsule().fill(accent).frame(width: max(h, w * fraction), height: h)
+                Circle().fill(accent).frame(width: thumb, height: thumb)
                     .themedShadow(color: .black.opacity(0.25), radius: 3)
                     .offset(x: w * fraction - thumb / 2)
             }

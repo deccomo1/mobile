@@ -6,6 +6,11 @@ struct RootView: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(DeviceConnect.self) private var devices
     private var shown: Bool { player.active || devices.remote != nil }
+    private var accentCover: String? { (devices.remoteTrack ?? player.currentTrack)?.cover }
+    private var accentTaskKey: String {
+        let appearance = Appearance.shared
+        return "\(accentCover ?? "")|\(appearance.dynamicColors)|\(appearance.theme)|\(appearance.colors.accent.hexString)"
+    }
 
     var body: some View {
         @Bindable var router = router
@@ -27,7 +32,7 @@ struct RootView: View {
         .sheet(item: $router.partyInvite) { JoinPartySheet(id: $0.id) }
         .exportHost()
         .onChange(of: shown) { _, active in if !active { router.playerExpanded = false } }
-        .task(id: (devices.remoteTrack ?? player.currentTrack)?.cover) { await model.updateAccent(for: (devices.remoteTrack ?? player.currentTrack)?.cover) }
+        .task(id: accentTaskKey) { await model.updateAccent(for: accentCover) }
 
     }
 

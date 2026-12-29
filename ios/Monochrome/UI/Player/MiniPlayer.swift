@@ -71,7 +71,14 @@ struct MiniPlayer: View {
                     .padding(.horizontal, 10)
             }
             .frame(height: minimal ? 46 : 60)
-            .background(accent.darken(0.78), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .background(
+                LinearGradient(
+                    colors: [accent.darken(0.66), accent.darken(0.82)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: radius, style: .continuous)
+            )
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .themeGlow(accent, radius: 14)
             .contentShape(Rectangle())
@@ -100,6 +107,7 @@ struct MiniPlayer: View {
 private struct MiniProgress: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(DeviceConnect.self) private var devices
+    @Environment(\.accent) private var accent
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
@@ -107,7 +115,7 @@ private struct MiniProgress: View {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Rectangle().fill(.white.opacity(0.15))
-                    Rectangle().fill(.white).frame(width: g.size.width * f)
+                    Rectangle().fill(accent).frame(width: g.size.width * f)
                 }
             }
             .frame(height: 2)

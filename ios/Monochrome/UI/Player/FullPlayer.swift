@@ -405,6 +405,7 @@ struct MarqueeText: View {
 struct LikeButton: View {
     let track: Track
     @Environment(LibraryStore.self) private var library
+    @Environment(\.accent) private var accent
 
     var body: some View {
         let liked = library.isLiked(track.id)
@@ -414,7 +415,7 @@ struct LikeButton: View {
         } label: {
             Image(systemName: liked ? "heart.fill" : "heart")
                 .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(liked ? .white : .white.opacity(0.7))
+                .foregroundStyle(liked ? accent : .white.opacity(0.7))
                 .scaleEffect(liked ? 1 : 0.9)
                 .animation(.spring(ratio: 0.35, stiffness: 600), value: liked)
                 .frame(width: 48, height: 48)
@@ -428,15 +429,16 @@ struct ToggleIcon: View {
     let icon: String
     let active: Bool
     let action: () -> Void
+    @Environment(\.accent) private var accent
 
     var body: some View {
         Button(action: action) {
             ZStack(alignment: .bottom) {
                 Image(systemName: icon)
                     .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(active ? .white : .white.opacity(0.55))
+                    .foregroundStyle(active ? accent : .white.opacity(0.55))
                     .frame(width: 48, height: 48)
-                Circle().fill(.white).frame(width: 4, height: 4).padding(.bottom, 2).opacity(active ? 1 : 0)
+                Circle().fill(accent).frame(width: 4, height: 4).padding(.bottom, 2).opacity(active ? 1 : 0)
             }
         }
         .buttonStyle(PressStyle(scale: 0.88))
@@ -487,17 +489,19 @@ private struct Controls: View {
 private struct PlayButton: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(DeviceConnect.self) private var devices
+    @Environment(\.accent) private var accent
 
     var body: some View {
         let playing = devices.remote?.playing ?? player.playWhenReady
+        let ink = accent.contrasting
         Button { player.toggle() } label: {
             ZStack {
-                Circle().fill(.white)
-                Spinner(color: .black.opacity(0.25), lineWidth: 3)
+                Circle().fill(accent)
+                Spinner(color: ink.opacity(0.25), lineWidth: 3)
                     .frame(width: 70, height: 70)
                     .opacity(player.buffering && player.playWhenReady ? 1 : 0)
                     .animation(.easeInOut(duration: 0.25), value: player.buffering && player.playWhenReady)
-                PlayPauseIcon(playing: playing, color: .black, size: 38)
+                PlayPauseIcon(playing: playing, color: ink, size: 38)
             }
             .frame(width: 76, height: 76)
         }

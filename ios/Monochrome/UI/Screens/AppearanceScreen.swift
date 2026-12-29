@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct AppearanceScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(PlayerEngine.self) private var player
+    @Environment(DeviceConnect.self) private var devices
     @Environment(\.dismiss) private var dismiss
     @Environment(Router.self) private var router
     @State private var pickingFont = false
@@ -192,7 +193,7 @@ struct AppearanceScreen: View {
     }
 
     private func refreshAccent() {
-        let art = player.currentTrack?.cover
+        let art = (devices.remoteTrack ?? player.currentTrack)?.cover
         Task { await model.updateAccent(for: art) }
     }
 
