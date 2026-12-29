@@ -84,6 +84,8 @@ final class Updater {
 
     static let shared = Updater()
     static let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+    static let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+    static var displayVersion: String { "\(current) (\(build))" }
 
     private(set) var state: State = .idle
     private(set) var prompt = false

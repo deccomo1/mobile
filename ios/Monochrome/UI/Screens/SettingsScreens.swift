@@ -234,7 +234,7 @@ private struct UpdatesGroup: View {
 
     var body: some View {
         GroupTitle(title: "Updates")
-        SettingRow(title: String(localized: "Current version"), subtitle: Updater.current)
+        SettingRow(title: String(localized: "Current version"), subtitle: Updater.displayVersion)
         SettingRow(title: String(localized: "Check for updates"), subtitle: status) { Task { await updater.check() } }
             .disabled(updater.state == .checking)
         SettingRow(title: String(localized: "Automatically check for updates"), subtitle: String(localized: "Check when the app opens, at most every 6 hours"), action: { updater.auto.toggle() }) {
