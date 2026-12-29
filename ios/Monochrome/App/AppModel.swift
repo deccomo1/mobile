@@ -208,6 +208,8 @@ final class AppModel {
 
     func start() async {
         Audio.configure()
+        // Touch the hook at launch so queue items saved from an offline session flush as soon as possible.
+        ScrobbleHook.shared.flush()
         if ProcessInfo.processInfo.arguments.contains("-MonoDemoChallenge") { session.showDemoFailure() }
         await account.restore()
     }

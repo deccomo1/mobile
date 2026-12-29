@@ -117,7 +117,7 @@ struct ScrobblingScreen: View {
                 .padding(.vertical, 10)
                 if s.queued > 0 {
                     ScrobbleRow(title: String(localized: "Waiting to send"), subtitle: String(localized: "\(Int(s.queued)) items will be sent when you're online")) {
-                        RowButton(title: "Retry") { hook.core.flush() }
+                        RowButton(title: "Retry") { hook.flush() }
                     }
                 }
                 ForEach([ScrobbleService.sonosphere, .lastFm, .libreFm], id: \.self) { service in
@@ -154,9 +154,14 @@ struct ScrobblingScreen: View {
         .background(Mono.black)
         .nativeNav("Scrobbling")
         .onAppear {
-            hook.refresh()
             threshold = Double(hook.state.threshold)
-            hook.core.flush()
+            hook.flush()
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                hook.refresh()
+            }
         }
         .sheet(item: $sheet) { which in
             switch which {
